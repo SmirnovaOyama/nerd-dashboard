@@ -166,6 +166,32 @@ test('before the first reply there is no context card, and a full one says what 
   expect((await said($, 'terminal')).texts).toContain('Nearly full. Run /compact')
 })
 
+test('context is counted against where it is compacted, not the whole window', async ($, on) => {
+  let limit = 400_000
+  const context = (tokens: number) => ({ tokens, window: 1_000_000, percent: Math.round(tokens / 10_000) })
+  const clock = engine(on, () => ({ ...READING, context: { ...context(269_600), breakdown: { categories: [], rawMaxTokens: limit } } }))
+  await $.session.start(START)
+
+  for (const tokens of [80_000, 269_600]) {
+    await $.session.measure({ context: context(tokens), rateLimits: [], changed: ['context'] } as never)
+  }
+
+  const { alts, sources } = await said($, 'desktop')
+  expect(alts).toContain('Context: 67% used, 270k of 400k tokens')
+  expect(sources.join('')).toContain('Peak 67%')
+  expect((await said($, 'terminal')).texts).toContain('270k of 400k')
+
+  // Another limit moves the turns already drawn onto the new scale.
+  limit = 1_000_000
+  await $.command.run({ command: 'oyama', args: '' } as never)
+  await clock.advance(2000)
+  await said($, 'desktop')
+  await clock.advance(2000)
+  const wide = await said($, 'desktop')
+  expect(wide.alts).toContain('Context: 27% used, 270k of 1M tokens')
+  expect(wide.sources.join('')).toContain('Peak 27%')
+})
+
 test('calls are counted by tool, a failed one too, a refused one not', async ($, on) => {
   engine(on)
   await $.session.start(START)
@@ -316,7 +342,7 @@ test('a change eases from where it was, and then rests', async ($, on) => {
   const source = async () => String((await ui.find({ type: 'Svg' }))?.props?.source)
   expect(await source()).not.toContain('@keyframes')
 
-  reading = { ...READING, context: { tokens: 97_000, window: 200_000, percent: 48 }, cost: { usd: 1.31 } }
+  reading = { ...READING, context: { tokens: 96_000, window: 200_000, percent: 48 }, cost: { usd: 1.31 } }
   await $.command.run({ command: 'oyama', args: '' } as never)
   const moving = await source()
   expect(moving).toContain('@keyframes')
@@ -334,6 +360,41 @@ test('a change eases from where it was, and then rests', async ($, on) => {
   expect(still).toContain('late.ts')
   expect(still).not.toContain('@keyframes')
   expect(still).toContain('>48%<')
+  await ui.unmount()
+})
+
+test('a picture says how tall it is, and one with an open list changes in one step', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start(START)
+
+  for (let nth = 0; nth < 30; nth++) {
+    await bash($, 'ls')
+  }
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pictures = async () => (await ui.findAll({ type: 'Svg' })).map(({ props }) => ({ source: String(props?.source), height: Number(props?.height) }))
+
+  for (const { source, height } of await pictures()) {
+    expect(height).toBeGreaterThan(0)
+    expect(source).toContain(` height="${height}" viewBox`)
+  }
+
+  const closed = (await pictures())[0]?.height ?? 0
+  await ui.press({ key: 'calls-more' })
+  expect((await pictures())[0]?.height).toBeGreaterThan(closed)
+  expect((await pictures())[0]?.source).not.toContain('@keyframes')
+
+  await write($, '/a/new.ts')
+  const [top] = await pictures()
+  expect(top?.source).toContain('new.ts')
+  expect(top?.source).not.toContain('@keyframes')
+
+  // What's drawn again without a change is the same picture, which the app then keeps.
+  await clock.advance(2000)
+  expect((await pictures())[0]?.source).toBe(top?.source)
+
+  await ui.press({ key: 'calls-more' })
+  expect((await pictures())[0]?.height).toBe(closed)
   await ui.unmount()
 })
 

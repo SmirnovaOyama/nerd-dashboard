@@ -6,7 +6,7 @@ A colourful dashboard for your [Claude Code](https://claude.com/claude-code) ses
 
 ## What it shows
 
-- **Context:** how full the context window is, what fills it, and how it grew turn by turn
+- **Context:** how full the context is, up to the point where Claude Code compacts it, what fills it, and how it grew turn by turn
 - **Started and cost:** when the session began, and what it has cost so far (an estimate)
 - **Limits:** how much of each usage limit is gone, and when it resets
 - **Activity:** one dot for each tool call, in order, with a ring for a call that failed, then the latest calls with their times and what each was for
