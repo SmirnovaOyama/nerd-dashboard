@@ -363,6 +363,41 @@ test('a change eases from where it was, and then rests', async ($, on) => {
   await ui.unmount()
 })
 
+test('a picture says how tall it is, and one with an open list changes in one step', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start(START)
+
+  for (let nth = 0; nth < 30; nth++) {
+    await bash($, 'ls')
+  }
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pictures = async () => (await ui.findAll({ type: 'Svg' })).map(({ props }) => ({ source: String(props?.source), height: Number(props?.height) }))
+
+  for (const { source, height } of await pictures()) {
+    expect(height).toBeGreaterThan(0)
+    expect(source).toContain(` height="${height}" viewBox`)
+  }
+
+  const closed = (await pictures())[0]?.height ?? 0
+  await ui.press({ key: 'calls-more' })
+  expect((await pictures())[0]?.height).toBeGreaterThan(closed)
+  expect((await pictures())[0]?.source).not.toContain('@keyframes')
+
+  await write($, '/a/new.ts')
+  const [top] = await pictures()
+  expect(top?.source).toContain('new.ts')
+  expect(top?.source).not.toContain('@keyframes')
+
+  // What's drawn again without a change is the same picture, which the app then keeps.
+  await clock.advance(2000)
+  expect((await pictures())[0]?.source).toBe(top?.source)
+
+  await ui.press({ key: 'calls-more' })
+  expect((await pictures())[0]?.height).toBe(closed)
+  await ui.unmount()
+})
+
 test('resizing the pane itself is not animated', async ($, on) => {
   engine(on)
   await $.session.start(START)

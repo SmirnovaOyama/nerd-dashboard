@@ -32,27 +32,34 @@ const open = atom({ plugin: 'oyama-dashboard', key: 'open' } as const, ALL_CLOSE
 
 /* What each picture on each surface shows. A change that comes while a picture is still moving waits
    for it to land, so nothing is ever cut off halfway; the timer then draws the newest. */
-const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number }>()
+const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; isLong: boolean }>()
 
-async function present($: EngineInterface, picture: string, scene: Scene) {
+/* The desktop app puts a new image in place of the old one whenever a picture changes, and
+   an image has no height until it has loaded. So the height goes with it: without one the
+   pane collapses for a moment and loses the reader's place. A picture with a list opened in
+   it doesn't ease either, since a long one would be repainted all the while it's scrolled. */
+async function present($: EngineInterface, picture: string, scene: Scene, isLong: boolean) {
   const now = await $.clock.now()
   const last = showing.get(picture)
   // While the pane itself is being resized, the picture keeps up with it instead of easing.
   const before = last?.scene.width === scene.width ? last : undefined
+  const isStill = isLong || before?.isLong === true
 
-  if (before !== undefined && now < before.landsAt) {
-    return { source: before.drawing.source, alt: before.scene.alt }
+  if (before !== undefined && now < before.landsAt && !isStill) {
+    return framed(before.drawing, before.scene)
   }
 
-  const drawing = draw(scene, PAINT, before?.scene)
-  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now })
+  const drawing = draw(scene, PAINT, isStill ? undefined : before?.scene)
+  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, isLong })
 
   if (drawing.isMoving) {
     $.clock.after(LANDED_MS, () => $.ui.invalidate('ui.render'))
   }
 
-  return { source: drawing.source, alt: scene.alt }
+  return framed(drawing, scene)
 }
+
+const framed = ({ source, height }: Drawing, { width, alt }: Scene) => ({ source, alt, width, height })
 
 async function measure($: EngineInterface) {
   const { startedAt, context, rateLimits, cost } = await $.session.usage({ breakdown: 'summary' })
@@ -300,7 +307,7 @@ export const register: Register = on => {
     if (e.surface === 'desktop' || e.surface === 'mobile') {
       const { Svg } = $.ui.resolve(e)
       // A column is the width of a "0". The surface scales a card down if this comes out too wide.
-      const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.4)))
+      const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.2)))
       const figures = [
         ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns.map(count => (count / seen.window) * 100), width)]),
         ...(seen === null ? [] : [tilesCard(seen, now, width)]),
@@ -308,17 +315,17 @@ export const register: Register = on => {
         activityCard(calls, size('calls'), width),
       ]
       // A picture for each list that opens, so that its button is right under it.
-      const top = await present($, `${e.surface}-figures`, stack(figures, width))
-      const middle = await present($, `${e.surface}-helpers`, stack([helpersCard(awake, asleep, counts, width)], width))
-      const bottom = await present($, `${e.surface}-files`, stack([filesCard(shown, changed.length, width)], width))
+      const top = await present($, `${e.surface}-figures`, stack(figures, width), isOpen.calls)
+      const middle = await present($, `${e.surface}-helpers`, stack([helpersCard(awake, asleep, counts, width)], width), isOpen.helpers)
+      const bottom = await present($, `${e.surface}-files`, stack([filesCard(shown, changed.length, width)], width), isOpen.files)
 
       return (
         <Box flexDirection="column" gap={0.5}>
-          <Svg source={top.source} alt={top.alt} />
+          <Svg {...top} />
           {more('calls', calls.recent.length)}
-          <Svg source={middle.source} alt={middle.alt} />
+          <Svg {...middle} />
           {more('helpers', past.length)}
-          <Svg source={bottom.source} alt={bottom.alt} />
+          <Svg {...bottom} />
           {more('files', changed.length)}
         </Box>
       )

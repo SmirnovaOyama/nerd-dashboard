@@ -16,7 +16,7 @@ type Plain = { kind: 'plain'; key: string; markup: string }
 export type Mark = Shape | Words | Group | Plain
 
 export type Scene = { width: number; height: number; root: Group; alt: string }
-export type Drawing = { source: string; isMoving: boolean }
+export type Drawing = { source: string; height: number; isMoving: boolean }
 
 export const EASE_MS = 560
 const ROLL_MS = 380
@@ -277,9 +277,12 @@ export function draw(scene: Scene, paint: string, before?: Scene): Drawing {
     })
     .join('')
 
+  // The surface is told the height, so in a pane a little narrower than the picture it
+  // fits by its width alone, with no gap under it.
   return {
+    height,
     source:
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${height}" viewBox="0 0 ${scene.width} ${height}" font-family="${FONT}" style="font-variant-numeric:tabular-nums">` +
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${height}" viewBox="0 0 ${scene.width} ${height}" preserveAspectRatio="none" font-family="${FONT}" style="font-variant-numeric:tabular-nums">` +
       `<style>${paint}${motion}</style>${masks === '' && clips.length === 0 ? '' : `<defs>${masks}${clips.join('')}</defs>`}${body}</svg>`,
     isMoving,
   }
