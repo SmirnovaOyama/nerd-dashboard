@@ -1,0 +1,14 @@
+{
+  "name": "nerd-dashboard",
+  "description": "The nerd dashboard for Claude Code sessions.",
+  "owner": {
+    "name": "SmirnovaOyama"
+  },
+  "plugins": [
+    {
+      "name": "oyama-dashboard",
+      "source": "./",
+      "description": "A colourful session dashboard beside the chat: context, limits, cost, activity, subagents and changed files on flat paper cards."
+    }
+  ]
+}

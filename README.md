@@ -1,0 +1,74 @@
+# Nerd dashboard
+
+A colourful dashboard for your [Claude Code](https://claude.com/claude-code) session. It sits beside the chat and keeps itself up to date while you work.
+
+<img src="docs/screenshot.png" width="400" alt="The dashboard beside a session: a context ring at 22% with a bar for each turn, the start time and cost, the 5-hour limit at 39% and the weekly limit at 21%, one dot for each of 68 tool calls, no subagents running, and no files changed yet.">
+
+## What it shows
+
+- **Context:** how full the context window is, what fills it, and how it grew turn by turn
+- **Started and cost:** when the session began, and what it has cost so far (an estimate)
+- **Limits:** how much of each usage limit is gone, and when it resets
+- **Activity:** one dot for each tool call, in order, with a ring for a call that failed
+- **Subagents:** which ones are running, and since when
+- **Files changed:** the lines added and removed in each file, newest first
+
+Sizes ease and digits roll when a number changes. It follows light and dark mode, and if you've turned on reduced motion, nothing moves.
+
+## Install
+
+At the prompt of a terminal session:
+
+```
+/plugin install oyama-dashboard --marketplace SmirnovaOyama/nerd-dashboard
+```
+
+Answer `y` to add the marketplace, then choose a scope. The user scope turns it on in all your sessions.
+
+Or from a shell:
+
+```
+claude plugin install oyama-dashboard --marketplace SmirnovaOyama/nerd-dashboard
+```
+
+In the desktop app, click **+** next to the prompt box, then **Plugins**, then **Add marketplace**. Enter `SmirnovaOyama/nerd-dashboard`, then click **Add plugin**.
+
+## Use
+
+The dashboard opens when a session starts. If you close it, type `/oyama` to bring it back.
+
+The desktop and mobile apps draw the cards. The terminal and VS Code show the same figures as text.
+
+## Good to know
+
+- It counts from the moment it loads, so tool calls and file changes made before that aren't included.
+- **Files changed** covers Claude's Edit and Write tools. A file changed by a shell command isn't listed.
+- The limits show up only when Claude Code has them for your account.
+- It makes no network requests, and its figures stay in the session.
+
+## Develop
+
+Built and tested on Claude Code 2.1.353.
+
+```
+git clone https://github.com/SmirnovaOyama/nerd-dashboard
+claude --plugin-dir nerd-dashboard
+claude plugin test nerd-dashboard
+```
+
+| File | What's in it |
+| --- | --- |
+| `hooks/register.tsx` | Reads the session's figures and opens the pane |
+| `hooks/cards.ts` | The cards |
+| `hooks/scene.ts` | Turns one picture into the next: easing, fades and rolling digits |
+| `hooks/palette.ts` | The colours |
+| `hooks/icons.ts` | The icons |
+| `hooks/words.ts` | Times, names and numbers |
+
+The colours, icons and motion come from the Oyama Journal design system.
+
+## License
+
+Copyright 2026 SmirnovaOyama
+
+[Apache License 2.0](LICENSE)
