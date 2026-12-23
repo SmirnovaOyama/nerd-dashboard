@@ -11,7 +11,7 @@ A colourful dashboard for your [Claude Code](https://claude.com/claude-code) ses
 - **Limits:** how much of each usage limit is gone, and when it resets
 - **Activity:** one dot for each tool call, in order, with a ring for a call that failed, then the latest calls with their times and what each was for
 - **Subagents:** which ones are running and since when, then the earlier ones: whether each finished, failed or was stopped, and after how long
-- **Files changed:** the lines added and removed in each file, newest first, including edits made by shell commands
+- **Files changed:** the lines added and removed in each file, newest first, with an icon for its type, including edits made by shell commands
 
 The latest calls, earlier subagents and changed files each have a **Show more** button when there are more to see.
 
@@ -65,7 +65,7 @@ claude plugin test nerd-dashboard
 | `hooks/cards.ts` | The cards |
 | `hooks/scene.ts` | Turns one picture into the next: easing, fades and rolling digits |
 | `hooks/palette.ts` | The colours |
-| `hooks/icons.ts` | The icons |
+| `hooks/icons.ts` | The icons, and which file types get which |
 | `hooks/words.ts` | Times, names and numbers |
 
 The colours, icons and motion come from the Oyama Journal design system.

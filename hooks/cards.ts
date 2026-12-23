@@ -3,8 +3,8 @@
    can slide. A card with a button under it is the last of its picture. `width` is the pane's, and the surface scales the picture down if that is
    ever too wide. */
 import type { Activity, ChangedFile, Helper, Usage } from '../types'
-import { ICONS } from './icons'
-import { type Hue, HUES, hueOf, NIGHT, shades, zone } from './palette'
+import { fileKind, FILES, ICONS } from './icons'
+import { type Hue, HUES, hueOf, shades, zone } from './palette'
 import { group, type Mark, measure, plain, say, type Scene, shape } from './scene'
 import { clock, helperState, limitName, limitReset, moment, splitPath, tokens } from './words'
 
@@ -311,23 +311,19 @@ export function activityCard(activity: Activity, shown: number, width: number): 
 
 type Mood = 'awake' | 'asleep' | 'upset'
 
-/* A subagent's face, 32 points across: a round sprout, awake while it runs, asleep once
-   it's done, and upset if it failed. One that has ended is paler. */
+/* A subagent, 30 points across: a plain dome with two eyes. They're open while it runs,
+   shut once it's done and drooping if it failed, and one that has ended is paler. */
 function face(hue: Hue, mood: Mood): Mark {
-  const line = `fill="none" stroke="${NIGHT}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"`
-  const leaf = hue === 'mint' ? HUES.teal : HUES.mint
   const eyes = {
-    awake: `<circle cx="11" cy="19.5" r="1.7" fill="${NIGHT}"/><circle cx="21" cy="19.5" r="1.7" fill="${NIGHT}"/><path d="M14 22.2c1.2 1.3 2.8 1.3 4 0" ${line}/>`,
-    asleep: `<path d="M9 19.2c1.1 1.4 2.9 1.4 4 0M19 19.2c1.1 1.4 2.9 1.4 4 0" ${line}/><circle cx="16" cy="23" r="1.1" fill="${NIGHT}"/>`,
-    upset: `<path d="M9.4 18l2.8 1.7-2.8 1.7M22.6 18l-2.8 1.7 2.8 1.7M14 24.2c1.2-1.3 2.8-1.3 4 0" ${line}/>`,
+    awake: 'M10 14.6v1.2M20 14.6v1.2',
+    asleep: 'M7.8 15c1.1 1.5 3.3 1.5 4.4 0M17.8 15c1.1 1.5 3.3 1.5 4.4 0',
+    upset: 'M8 16.4l4-2.6M22 16.4l-4-2.6',
   }[mood]
 
   return plain(
     'face',
-    `<g${mood === 'awake' ? '' : ' opacity=".6"'}><path d="M16 9.5c0-1.8.1-3 0-4.6" fill="none" stroke="${leaf}" stroke-width="2" stroke-linecap="round"/>` +
-      `<path d="M16 6C15.4 2.6 12.6 1 8.9 1.6 9.5 5 12.3 6.7 16 6zM16 6c.6-3.4 3.4-5 7.1-4.4C22.5 5 19.7 6.7 16 6z" fill="${leaf}"/>` +
-      `<path d="M16 8.5C7.5 8.5 1.5 13 1.5 20S7.5 31 16 31s14.5-4 14.5-11S24.5 8.5 16 8.5z" fill="${HUES[hue]}"/>` +
-      `<ellipse cx="7.4" cy="23" rx="2.3" ry="1.5" fill="#fff" opacity=".45"/><ellipse cx="24.6" cy="23" rx="2.3" ry="1.5" fill="#fff" opacity=".45"/>${eyes}</g>`,
+    `<g${mood === 'awake' ? '' : ' opacity=".55"'}><path d="M15 2C22.6 2 27.5 7 27.5 14.5v7.5c0 4-2 6-6 6h-13c-4 0-6-2-6-6v-7.5C2.5 7 7.4 2 15 2z" fill="${HUES[hue]}"/>` +
+      `<path d="${eyes}" fill="none" stroke="#fff" stroke-width="${mood === 'awake' ? 4 : 2.4}" stroke-linecap="round"/></g>`,
   )
 }
 
@@ -347,7 +343,7 @@ export function helpersCard(running: readonly Helper[], past: readonly Helper[],
     height,
     marks: [
       paper('pink', 0, width, height),
-      ...head('sprout', 'pink', 'Subagents', width, isBare ? '' : counts.running === 0 ? 'None running' : `${counts.running} running`),
+      ...head('agent', 'pink', 'Subagents', width, isBare ? '' : counts.running === 0 ? 'None running' : `${counts.running} running`),
       ...(isBare ? [say('none', 'None yet', PAD, 54, { as: 'm' })] : []),
       ...(past.length === 0
         ? []
@@ -375,9 +371,9 @@ export function filesCard(files: readonly ChangedFile[], total: number, width: n
   const room = end - 100 - 42
   const rows = files.map(file => {
     const { name, folder } = splitPath(file.path)
-    const ending = name.includes('.') ? (name.split('.').at(-1) ?? '') : ''
+    const ending = name.includes('.') ? (name.split('.').at(-1) ?? '').toLowerCase() : ''
 
-    return { file, name, ending, hue: hueOf(ending), folder: [file.isGone ? 'Deleted' : file.isNew && 'New', folder].filter(Boolean).join(', in ') }
+    return { file, name, kind: fileKind(name), hue: hueOf(ending), folder: [file.isGone ? 'Deleted' : file.isNew && 'New', folder].filter(Boolean).join(', in ') }
   })
 
   return {
@@ -388,7 +384,7 @@ export function filesCard(files: readonly ChangedFile[], total: number, width: n
       ...head('pencil', 'sky', 'Files changed', width, total === 0 ? '' : String(total)),
       ...(files.length === 0 ? [say('none', 'No files changed yet', PAD, 54, { as: 'm' })] : []),
       // The file changed last goes to the top, and is drawn last to slide over the others.
-      ...rows.map(({ file, name, ending, hue, folder }, index) => {
+      ...rows.map(({ file, name, kind, hue, folder }, index) => {
         const changed = file.added + file.removed
         // Five blocks, shared out between what was added and what was taken away.
         const green = changed === 0 ? 0 : Math.round((file.added / changed) * 5)
@@ -396,7 +392,7 @@ export function filesCard(files: readonly ChangedFile[], total: number, width: n
 
         return group(`file-${file.path}`, PAD, 44 + index * 46, [
           plain('tag', `<rect class="sky-b" x="-6" y="-3" width="${end + 12}" height="43"/><rect class="${hue}-p" x="0" y="2" width="32" height="32" rx="10"/>`),
-          say('ending', ending === '' ? 'file' : ending, 16, 22, { size: 11, weight: 600, as: `${hue}-i`, middle: true, room: 28 }),
+          plain('kind', `<svg class="${hue}-i" x="6" y="8" width="20" height="20" viewBox="0 0 24 24" style="fill:none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${FILES[kind]}</svg>`),
           say('name', name, 42, 15, { size: 14, weight: 500, room }),
           say('folder', folder, 42, 32, { as: 'm', room }),
           // One whose lines weren't counted, such as an image, is listed without figures.

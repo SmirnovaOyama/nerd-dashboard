@@ -3,6 +3,7 @@ import type { TestBody } from 'claude-code/testing'
 import type { On, RenderSurface } from 'claude-code'
 
 import { contextCard } from './cards'
+import { fileKind } from './icons'
 import { HUES, hueOf, zone } from './palette'
 import { callNote, lasted, limitName, limitReset, splitPath, tokens, toolName } from './words'
 
@@ -388,6 +389,11 @@ test('turns are bars that never flatten into ovals', () => {
       expect(Number(rx) * 2).toBeLessThanOrEqual(Math.min(Number(width), Number(height)))
     }
   }
+})
+
+test('a file has the icon of its kind', () => {
+  const names = ['a.test.ts', 'package.json', 'run.sh', 'Makefile', 'main.CSS', 'index.html', 'README.md', 'LICENSE', 'logo.png', 'rows.csv', 'a.mp4', '.env.local', 'yarn.lock', 'a.zip', '.gitignore', 'no-ending', 'constructor', '']
+  expect(names.map(fileKind)).toEqual(['code', 'data', 'shell', 'shell', 'style', 'web', 'text', 'text', 'image', 'table', 'media', 'lock', 'lock', 'archive', 'data', 'file', 'file', 'file'])
 })
 
 test('the words and colours', () => {
