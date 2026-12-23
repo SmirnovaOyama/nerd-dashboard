@@ -166,6 +166,32 @@ test('before the first reply there is no context card, and a full one says what 
   expect((await said($, 'terminal')).texts).toContain('Nearly full. Run /compact')
 })
 
+test('context is counted against where it is compacted, not the whole window', async ($, on) => {
+  let limit = 400_000
+  const context = (tokens: number) => ({ tokens, window: 1_000_000, percent: Math.round(tokens / 10_000) })
+  const clock = engine(on, () => ({ ...READING, context: { ...context(269_600), breakdown: { categories: [], rawMaxTokens: limit } } }))
+  await $.session.start(START)
+
+  for (const tokens of [80_000, 269_600]) {
+    await $.session.measure({ context: context(tokens), rateLimits: [], changed: ['context'] } as never)
+  }
+
+  const { alts, sources } = await said($, 'desktop')
+  expect(alts).toContain('Context: 67% used, 270k of 400k tokens')
+  expect(sources.join('')).toContain('Peak 67%')
+  expect((await said($, 'terminal')).texts).toContain('270k of 400k')
+
+  // Another limit moves the turns already drawn onto the new scale.
+  limit = 1_000_000
+  await $.command.run({ command: 'oyama', args: '' } as never)
+  await clock.advance(2000)
+  await said($, 'desktop')
+  await clock.advance(2000)
+  const wide = await said($, 'desktop')
+  expect(wide.alts).toContain('Context: 27% used, 270k of 1M tokens')
+  expect(wide.sources.join('')).toContain('Peak 27%')
+})
+
 test('calls are counted by tool, a failed one too, a refused one not', async ($, on) => {
   engine(on)
   await $.session.start(START)
@@ -316,7 +342,7 @@ test('a change eases from where it was, and then rests', async ($, on) => {
   const source = async () => String((await ui.find({ type: 'Svg' }))?.props?.source)
   expect(await source()).not.toContain('@keyframes')
 
-  reading = { ...READING, context: { tokens: 97_000, window: 200_000, percent: 48 }, cost: { usd: 1.31 } }
+  reading = { ...READING, context: { tokens: 96_000, window: 200_000, percent: 48 }, cost: { usd: 1.31 } }
   await $.command.run({ command: 'oyama', args: '' } as never)
   const moving = await source()
   expect(moving).toContain('@keyframes')

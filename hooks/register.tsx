@@ -24,7 +24,7 @@ const NEARLY_FULL = 90
 const usage = atom({ plugin: 'oyama-dashboard', key: 'usage' } as const, null, { shape: 'usage-2' })
 const helpers = atom({ plugin: 'oyama-dashboard', key: 'helpers' } as const, [], { shape: 'helpers-2' })
 const files = atom({ plugin: 'oyama-dashboard', key: 'files' } as const, [], { shape: 'files-1' })
-const history = atom({ plugin: 'oyama-dashboard', key: 'history' } as const, [], { shape: 'history-1' })
+const history = atom({ plugin: 'oyama-dashboard', key: 'history' } as const, [], { shape: 'history-2' })
 const NO_CALLS: Activity = { counts: {}, recent: [] }
 const activity = atom({ plugin: 'oyama-dashboard', key: 'activity' } as const, NO_CALLS, { shape: 'activity-2' })
 const ALL_CLOSED: Open = { calls: false, helpers: false, files: false }
@@ -56,12 +56,14 @@ async function present($: EngineInterface, picture: string, scene: Scene) {
 
 async function measure($: EngineInterface) {
   const { startedAt, context, rateLimits, cost } = await $.session.usage({ breakdown: 'summary' })
+  // What the context fills is where Claude Code compacts it, which can be well short of the
+  // model's own window: 400k of 1M. The app's own context meter counts against the same.
+  const window = context.breakdown?.rawMaxTokens || context.window
 
   await update($, usage, () => ({
     startedAt,
-    window: context.window,
-    ...(context.tokens !== undefined && { tokens: context.tokens }),
-    ...(context.percent !== undefined && { percent: context.percent }),
+    window,
+    ...(context.tokens !== undefined && { tokens: context.tokens, percent: Math.round((context.tokens / window) * 100) }),
     parts: (context.breakdown?.categories ?? [])
       .filter(({ kind }) => kind === 'used')
       .map(({ name, tokens: count }) => ({ name, tokens: count })),
@@ -169,10 +171,10 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     await measure($)
-    const { percent } = e.context
+    const { tokens: count } = e.context
 
-    if (percent !== undefined && e.changed.includes('context')) {
-      await update($, history, list => [...list, percent].slice(-2000))
+    if (count !== undefined && e.changed.includes('context')) {
+      await update($, history, list => [...list, count].slice(-2000))
     }
 
     return next(e)
@@ -300,7 +302,7 @@ export const register: Register = on => {
       // A column is the width of a "0". The surface scales a card down if this comes out too wide.
       const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.4)))
       const figures = [
-        ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns, width)]),
+        ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns.map(count => (count / seen.window) * 100), width)]),
         ...(seen === null ? [] : [tilesCard(seen, now, width)]),
         ...(seen === null || seen.limits.length === 0 ? [] : [limitsCard(seen, now, width)]),
         activityCard(calls, size('calls'), width),

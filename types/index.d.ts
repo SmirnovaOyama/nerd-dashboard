@@ -7,7 +7,7 @@ export type Part = { name: string; tokens: number }
 // The session's figures. One the engine doesn't have is left out, never zero.
 export type Usage = {
   startedAt: number
-  window: number
+  window: number // where the context is compacted, or the model's own window
   tokens?: number
   percent?: number
   parts: Part[]
@@ -41,7 +41,7 @@ declare module 'claude-code' {
   interface PluginState {
     'oyama-dashboard': {
       usage: Shaped<Usage | null>
-      history: Shaped<number[]>
+      history: Shaped<number[]> // the tokens in context at each reading
       helpers: Shaped<Helper[]>
       files: Shaped<ChangedFile[]>
       activity: Shaped<Activity>
