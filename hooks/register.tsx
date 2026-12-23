@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { AgentStatus, EngineInterface, Register, TurnCompleteReason } from 'claude-code'
 
 import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, stack, tilesCard } from './cards'
 import { HUES, hueOf, zone } from './palette'
 import { draw, type Drawing, EASE_MS, type Scene } from './scene'
-import { clock, limitName, limitReset, moment, splitPath, tokens, toolName } from './words'
-import type { Activity, ChangedFile } from '../types'
+import { callNote, clock, helperState, limitName, limitReset, moment, splitPath, tokens, toolName } from './words'
+import type { Activity, ChangedFile, Helper, Open } from '../types'
 
 /* A session dashboard in the Oyama Journal design system's colours and icons: flat,
    matt paper cards, with no gradient, glow, gloss or glass. The pixel cat and
@@ -13,26 +13,30 @@ import type { Activity, ChangedFile } from '../types'
    colour or a primary button, which are both that hue. */
 
 const PANE = { id: 'oyama-dashboard', title: 'Session' }
-const SHOWN = 6
-const MOST = 60 // a drawing may hold 131,072 characters, and a file on the move takes about 1,500
+// How many each list shows, closed and open. A drawing may hold 131,072 characters, and a
+// file on the move takes about 1,500.
+const SHOWN = { calls: 5, helpers: 3, files: 6 }
+const MOST = { calls: 40, helpers: 40, files: 60 }
+const KEPT = 100 // subagents that have ended
 const LANDED_MS = EASE_MS + 60
 const NEARLY_FULL = 90
 
 const usage = atom({ plugin: 'oyama-dashboard', key: 'usage' } as const, null, { shape: 'usage-2' })
-const helpers = atom({ plugin: 'oyama-dashboard', key: 'helpers' } as const, [], { shape: 'helpers-1' })
+const helpers = atom({ plugin: 'oyama-dashboard', key: 'helpers' } as const, [], { shape: 'helpers-2' })
 const files = atom({ plugin: 'oyama-dashboard', key: 'files' } as const, [], { shape: 'files-1' })
 const history = atom({ plugin: 'oyama-dashboard', key: 'history' } as const, [], { shape: 'history-1' })
 const NO_CALLS: Activity = { counts: {}, recent: [] }
-const activity = atom({ plugin: 'oyama-dashboard', key: 'activity' } as const, NO_CALLS, { shape: 'activity-1' })
-const isListOpen = atom({ plugin: 'oyama-dashboard', key: 'isListOpen' } as const, false)
+const activity = atom({ plugin: 'oyama-dashboard', key: 'activity' } as const, NO_CALLS, { shape: 'activity-2' })
+const ALL_CLOSED: Open = { calls: false, helpers: false, files: false }
+const open = atom({ plugin: 'oyama-dashboard', key: 'open' } as const, ALL_CLOSED, { shape: 'open-1' })
 
-/* What each surface shows. A change that comes while a picture is still moving waits
+/* What each picture on each surface shows. A change that comes while a picture is still moving waits
    for it to land, so nothing is ever cut off halfway; the timer then draws the newest. */
 const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number }>()
 
-async function present($: EngineInterface, surface: string, scene: Scene) {
+async function present($: EngineInterface, picture: string, scene: Scene) {
   const now = await $.clock.now()
-  const last = showing.get(surface)
+  const last = showing.get(picture)
   // While the pane itself is being resized, the picture keeps up with it instead of easing.
   const before = last?.scene.width === scene.width ? last : undefined
 
@@ -41,7 +45,7 @@ async function present($: EngineInterface, surface: string, scene: Scene) {
   }
 
   const drawing = draw(scene, PAINT, before?.scene)
-  showing.set(surface, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now })
+  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now })
 
   if (drawing.isMoving) {
     $.clock.after(LANDED_MS, () => $.ui.invalidate('ui.render'))
@@ -70,14 +74,44 @@ async function measure($: EngineInterface) {
   }))
 }
 
-// `ended` is an agent whose turn is over, which the engine may still list as running.
-async function countHelpers($: EngineInterface, ended?: string) {
-  const running = (await $.agent.list()).filter(agent => agent.status === 'running' && agent.id !== ended)
+const ENDINGS: Partial<Record<AgentStatus, Helper['ending']>> = { completed: 'finished', idle: 'finished', failed: 'failed', killed: 'stopped' }
+const REASONS: Record<TurnCompleteReason, Helper['ending']> = { answer: 'finished', aborted: 'stopped', refusal: 'failed', error: 'failed' }
 
-  await update($, helpers, () =>
-    running.map(({ id, description, type, startTime }) => ({ id, description, type, startedAt: startTime })),
-  )
+/* `turn` is a subagent's turn that has just begun, or ended for a reason. The engine may
+   still list an agent as running once its turn is over, so only a new turn wakes one that
+   has ended. */
+async function followHelpers($: EngineInterface, turn?: { id: string; reason?: TurnCompleteReason }) {
+  const now = await $.clock.now()
+  const agents = await $.agent.list()
+
+  await update($, helpers, list => {
+    const known = new Set(list.map(helper => helper.id))
+    let nth = Math.max(-1, ...list.map(helper => helper.nth))
+    const met = agents
+      .filter(({ id, status }) => !known.has(id) && (status === 'running' || id === turn?.id))
+      .map(({ id, description, type, startTime }): Helper => ({ id, nth: ++nth, description, type, startedAt: startTime }))
+
+    const all = [...list, ...met].map((helper): Helper => {
+      if (helper.id === turn?.id) {
+        if (turn.reason !== undefined) {
+          return { ...helper, endedAt: now, ending: REASONS[turn.reason] }
+        }
+
+        return helper.endedAt === undefined ? helper : { ...helper, startedAt: now, endedAt: undefined, ending: undefined }
+      }
+
+      const status = agents.find(agent => agent.id === helper.id)?.status
+      const ending = status === undefined ? 'finished' : ENDINGS[status]
+
+      return helper.endedAt !== undefined || ending === undefined ? helper : { ...helper, endedAt: now, ending }
+    })
+    const past = all.filter(isPast).sort((a, b) => b.endedAt - a.endedAt)
+
+    return [...all.filter(helper => !isPast(helper)), ...past.slice(0, KEPT)]
+  })
 }
+
+const isPast = (helper: Helper): helper is Helper & { endedAt: number } => helper.endedAt !== undefined
 
 const lines = (text: string) => (text === '' ? 0 : text.replace(/\n$/, '').split('\n').length)
 
@@ -93,6 +127,12 @@ function countPatch(patch: readonly { lines: string[] }[]) {
 async function addChange($: EngineInterface, change: ChangedFile) {
   await update($, files, list => {
     const before = list.find(file => file.path === change.path)
+    const others = list.filter(file => file !== before)
+
+    // One that was made and thrown away again is no change.
+    if (change.isGone && before?.isNew) {
+      return others
+    }
 
     // The newest change first, and a file once however often it is edited.
     return [
@@ -101,8 +141,9 @@ async function addChange($: EngineInterface, change: ChangedFile) {
         added: change.added + (before?.added ?? 0),
         removed: change.removed + (before?.removed ?? 0),
         isNew: before?.isNew ?? change.isNew,
+        ...(change.isGone && { isGone: true }),
       },
-      ...list.filter(file => file !== before),
+      ...others,
     ].slice(0, 200)
   })
 }
@@ -113,7 +154,7 @@ export const register: Register = on => {
 
     await $.command.register({ name: 'oyama', description: 'Show the session dashboard beside the chat' })
     await measure($)
-    await countHelpers($)
+    await followHelpers($)
     void $.ui.open(PANE)
 
     return started
@@ -141,7 +182,7 @@ export const register: Register = on => {
     const started = await next(e)
 
     if (e.agentId !== undefined) {
-      await countHelpers($)
+      await followHelpers($, { id: e.agentId })
     }
 
     return started
@@ -150,9 +191,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
 
-    if (e.agentId !== undefined) {
-      await countHelpers($, e.agentId)
-    }
+    await followHelpers($, e.agentId === undefined ? undefined : { id: e.agentId, reason: e.reason })
 
     return done
   })
@@ -161,7 +200,12 @@ export const register: Register = on => {
     const ran = await next(e)
 
     if (ran.deny === undefined) {
-      const call = { tool: toolName(e.tool), isError: ran.isError === true }
+      const call = {
+        tool: toolName(e.tool),
+        isError: ran.isError === true,
+        at: await $.clock.now(),
+        note: callNote(e.tool, e as unknown as Record<string, unknown>),
+      }
 
       await update($, activity, ({ counts, recent }) => ({
         counts: { ...counts, [call.tool]: (counts[call.tool] ?? 0) + 1 },
@@ -196,43 +240,84 @@ export const register: Register = on => {
     return ran
   })
 
+  /* A shell command's result says what it changed on disk. `files` holds only the diffs
+     small enough to show, and `changedFiles` every path, with its lines counted beside it.
+     What a background command changed comes with the result of a later one. A command that
+     failed comes with its error alone, so what it changed can't be counted. */
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    const diff = ran.deny === undefined && !ran.isError ? ran.result.bashEditDiff : undefined
+
+    if (diff !== undefined) {
+      const shown = new Map(diff.files.map(file => [file.filePath, file]))
+      const paths = [...new Set([...(diff.changedFiles ?? []), ...shown.keys()])]
+
+      for (const path of paths) {
+        const file = shown.get(path)
+        const counted = diff.changedLines?.[diff.changedFiles?.indexOf(path) ?? -1]
+
+        await addChange($, {
+          path,
+          ...(counted ?? countPatch(file?.hunks ?? [])),
+          isNew: file?.created === true || diff.createdFiles?.includes(path) === true,
+          isGone: file?.deleted === true || diff.deletedFiles?.includes(path) === true,
+        })
+      }
+    }
+
+    return ran
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE.id }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const now = await $.clock.now()
     const seen = await read($, usage)
     const turns = await read($, history)
-    const running = await read($, helpers)
+    const met = await read($, helpers)
     const changed = await read($, files)
     const calls = await read($, activity)
-    const isOpen = await read($, isListOpen)
-    const shown = changed.slice(0, isOpen ? MOST : SHOWN)
+    const isOpen = await read($, open)
+    const running = met.filter(helper => !isPast(helper))
+    const past = met.filter(isPast)
+    const counts = { running: running.length, past: past.length }
 
-    const more = changed.length > SHOWN && (
-      <Box flexDirection="row">
-        <Button key="files-more" plain onPress={() => update($, isListOpen, open => !open)}>
-          {isOpen ? 'Show fewer' : `Show ${Math.min(MOST, changed.length) - SHOWN} more`}
-        </Button>
-      </Box>
-    )
+    const size = (list: keyof Open) => (isOpen[list] ? MOST : SHOWN)[list]
+    const awake = running.slice(0, MOST.helpers)
+    const asleep = past.slice(0, Math.min(size('helpers'), MOST.helpers - awake.length))
+    const shown = changed.slice(0, size('files'))
+
+    const more = (list: keyof Open, count: number) =>
+      count > SHOWN[list] && (
+        <Box flexDirection="row">
+          <Button key={`${list}-more`} plain onPress={() => update($, open, was => ({ ...was, [list]: !was[list] }))}>
+            {isOpen[list] ? 'Show fewer' : `Show ${Math.min(MOST[list], count) - SHOWN[list]} more`}
+          </Button>
+        </Box>
+      )
 
     if (e.surface === 'desktop' || e.surface === 'mobile') {
       const { Svg } = $.ui.resolve(e)
       // A column is the width of a "0". The surface scales a card down if this comes out too wide.
       const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.4)))
-      const cards = [
+      const figures = [
         ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns, width)]),
         ...(seen === null ? [] : [tilesCard(seen, now, width)]),
         ...(seen === null || seen.limits.length === 0 ? [] : [limitsCard(seen, now, width)]),
-        activityCard(calls, width),
-        helpersCard(running, width),
-        filesCard(shown, changed.length, width),
+        activityCard(calls, size('calls'), width),
       ]
-      const { source, alt } = await present($, e.surface, stack(cards, width))
+      // A picture for each list that opens, so that its button is right under it.
+      const top = await present($, `${e.surface}-figures`, stack(figures, width))
+      const middle = await present($, `${e.surface}-helpers`, stack([helpersCard(awake, asleep, counts, width)], width))
+      const bottom = await present($, `${e.surface}-files`, stack([filesCard(shown, changed.length, width)], width))
 
       return (
         <Box flexDirection="column" gap={0.5}>
-          <Svg source={source} alt={alt} />
-          {more}
+          <Svg source={top.source} alt={top.alt} />
+          {more('calls', calls.recent.length)}
+          <Svg source={middle.source} alt={middle.alt} />
+          {more('helpers', past.length)}
+          <Svg source={bottom.source} alt={bottom.alt} />
+          {more('files', changed.length)}
         </Box>
       )
     }
@@ -263,6 +348,15 @@ export const register: Register = on => {
         </Box>
       )
     }
+
+    const agentLine = (helper: Helper) => (
+      <Text wrap="truncate-end">
+        {helper.description}{' '}
+        <Text dimColor>
+          {helper.type}, {helperState(helper)}
+        </Text>
+      </Text>
+    )
 
     return (
       <Box flexDirection="column" gap={1} paddingX={1}>
@@ -306,19 +400,25 @@ export const register: Register = on => {
                 <Text color={HUES[hueOf(tool)]}>●</Text> {tool} <Text dimColor>{count}</Text>
               </Text>
             ))}
+          {calls.recent.length > 0 && <Text weight="semibold">Latest</Text>}
+          {calls.recent
+            .slice(-size('calls'))
+            .reverse()
+            .map(call => (
+              <Text wrap="truncate-end">
+                <Text dimColor>{clock(call.at)}</Text> {call.isError && <Text color="error">Failed </Text>}
+                {call.tool} <Text dimColor>{call.note}</Text>
+              </Text>
+            ))}
+          {more('calls', calls.recent.length)}
         </Box>
         <Box flexDirection="column">
           {heading('Subagents', HUES.pink, running.length)}
           {running.length === 0 && <Text dimColor>None running</Text>}
-          {running.map(helper => (
-            <Text wrap="truncate-end">
-              {helper.description}
-              <Text dimColor>
-                {' '}
-                {helper.type}, since {clock(helper.startedAt)}
-              </Text>
-            </Text>
-          ))}
+          {awake.map(agentLine)}
+          {asleep.length > 0 && <Text weight="semibold">Earlier</Text>}
+          {asleep.map(agentLine)}
+          {more('helpers', past.length)}
         </Box>
         <Box flexDirection="column">
           {heading('Files changed', HUES.sky, changed.length)}
@@ -328,7 +428,7 @@ export const register: Register = on => {
               {splitPath(file.path).name} <Text color="success">+{file.added}</Text> <Text color="error">−{file.removed}</Text>
             </Text>
           ))}
-          {more}
+          {more('files', changed.length)}
         </Box>
       </Box>
     )

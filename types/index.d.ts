@@ -15,14 +15,27 @@ export type Usage = {
   usd?: number
 }
 
-export type Helper = { id: string; description: string; type: string; startedAt: number }
+// A subagent, kept after it ends. `nth` is its place in the order they came, which picks its colour while it runs.
+export type Helper = {
+  id: string
+  nth: number
+  description: string
+  type: string
+  startedAt: number
+  endedAt?: number
+  ending?: 'finished' | 'stopped' | 'failed'
+}
 
-export type ChangedFile = { path: string; added: number; removed: number; isNew: boolean }
+export type ChangedFile = { path: string; added: number; removed: number; isNew: boolean; isGone?: boolean }
 
-export type Call = { tool: string; isError: boolean }
+// `note` is what the call was for, in a few words, or '' when it doesn't say.
+export type Call = { tool: string; isError: boolean; at: number; note: string }
 
 // Every call counted, and the latest ones in order.
 export type Activity = { counts: Record<string, number>; recent: Call[] }
+
+// The lists that are shown in full.
+export type Open = { calls: boolean; helpers: boolean; files: boolean }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -32,7 +45,7 @@ declare module 'claude-code' {
       helpers: Shaped<Helper[]>
       files: Shaped<ChangedFile[]>
       activity: Shaped<Activity>
-      isListOpen: boolean
+      open: Shaped<Open>
     }
   }
 }

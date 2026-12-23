@@ -3,8 +3,9 @@ import type { TestBody } from 'claude-code/testing'
 import type { On, RenderSurface } from 'claude-code'
 
 import { contextCard } from './cards'
+import { fileKind } from './icons'
 import { HUES, hueOf, zone } from './palette'
-import { limitName, limitReset, splitPath, tokens, toolName } from './words'
+import { callNote, lasted, limitName, limitReset, splitPath, tokens, toolName } from './words'
 
 const DRAWN = ['desktop', 'mobile'] as const
 const WRITTEN = ['terminal', 'vscode'] as const
@@ -47,8 +48,22 @@ const READING = {
 
 const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
 
-const agent = (id: string, status: 'running' | 'completed') =>
+const agent = (id: string, status: 'running' | 'completed' | 'killed') =>
   ({ id, status, description: `Task ${id}`, type: 'Explore', startTime: NOW, taskStatus: status }) as never
+
+// What a shell command changed, as the engine reports it: the diffs it can show, and every path beside them.
+const hunk = (...lines: string[]) => [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines }]
+const SHELL: Record<string, object> = {
+  codemod: {
+    files: [],
+    moreFiles: 3,
+    changedFiles: ['/a/src/one.ts', '/a/src/two.ts', '/a/logo.png'],
+    changedLines: [{ added: 12, removed: 3 }, { added: 5, removed: 0 }, null],
+    createdFiles: ['/a/src/two.ts'],
+  },
+  sed: { files: [{ filePath: '/a/src/one.ts', hunks: hunk('-old', '+new') }], moreFiles: 0, changedFiles: ['/a/src/one.ts'] },
+  rm: { files: [{ filePath: '/a/src/two.ts', hunks: hunk('-x'), deleted: true }, { filePath: '/a/old.ts', hunks: hunk('-x', '-y'), deleted: true }], moreFiles: 0 },
+}
 
 // Each hook here stands for the engine beneath the mod.
 function engine(on: On, reading: () => object = () => READING, agents: () => never[] = () => []) {
@@ -56,10 +71,12 @@ function engine(on: On, reading: () => object = () => READING, agents: () => nev
   on('command.register', () => ({ value: { command: 'oyama' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.usage', () => ({ value: reading() as never }))
   on('agent.list', () => ({ value: agents() }))
-  on('tool.call', { tool: 'Bash' }, (_, e) => ({ result: {}, ...(e.command === 'false' && { isError: true }) }) as never)
+  on('tool.call', { tool: 'Bash' }, (_, e) => (e.command === 'false' ? { result: 'Error: Exit code 1', isError: true } : { result: { ...(e.command in SHELL && { bashEditDiff: SHELL[e.command] }) } }) as never)
   on('tool.call', { tool: 'Edit' }, (_, e) =>
     e.file_path.endsWith('refused.ts')
       ? { deny: 'no' }
@@ -106,7 +123,7 @@ test('the figures are drawn, or written where nothing is drawn', async ($, on) =
 
   for (const surface of DRAWN) {
     const { alts, sources } = await said($, surface)
-    expect(sources.length).toBe(1)
+    expect(sources.length).toBe(3)
     expect(alts).toContain('Context: 43% used, 86k of 200k tokens. Messages 41k, System tools 18k')
     expect(alts).toContain('Started today, 11:00. Estimated cost US$1.24.')
     expect(alts).toContain('5-hour limit: 62% used. Resets 14:20')
@@ -157,7 +174,7 @@ test('calls are counted by tool, a failed one too, a refused one not', async ($,
   await edit($, '/a/refused.ts')
   await write($, '/a/new.ts')
 
-  expect((await said($, 'desktop')).alts).toContain('Activity: Bash 2, Write 1')
+  expect((await said($, 'desktop')).alts).toContain('Activity: Bash 2, Write 1. Latest: Write, new.ts, 12:00. Bash, false, failed 12:00. Bash, ls, 12:00')
 })
 
 test('edits to one file are summed, and a failed or refused one is not a change', async ($, on) => {
@@ -181,7 +198,7 @@ test('any file name or task can be drawn', async ($, on) => {
   for (const name of names) {
     await write($, `/a/${name}`)
     const { sources } = await said($, 'desktop')
-    expect(sources.length).toBe(1)
+    expect(sources.length).toBe(3)
     expect(sources.join('')).not.toContain('<script')
   }
 })
@@ -204,12 +221,90 @@ test('a long list opens and closes', async ($, on) => {
   }
 })
 
-test('only running subagents are listed', async ($, on) => {
+test('files changed by a shell command are counted, shown or not', async ($, on) => {
+  engine(on)
+  await $.session.start(START)
+  await bash($, 'ls')
+  await bash($, 'false')
+  expect((await said($, 'desktop')).alts).toContain('Files changed: none yet')
+
+  await bash($, 'codemod')
+  await bash($, 'sed')
+  const { alts } = await said($, 'desktop')
+  expect(alts).toContain('Files changed: 3. one.ts, a/src: 13 added, 4 removed. logo.png, a: 0 added, 0 removed. two.ts, New, in a/src: 5 added, 0 removed')
+
+  // A file made and deleted again is gone from the list, and one that was there before is marked.
+  await bash($, 'rm')
+  const after = (await said($, 'terminal')).texts
+  expect(after).not.toContain('two.ts')
+  expect((await said($, 'mobile')).alts).toContain('Files changed: 3. old.ts, Deleted, in a: 0 added, 2 removed. one.ts')
+})
+
+test('a subagent that ends moves to the earlier ones, and wakes on a new turn', async ($, on) => {
+  let agents = [agent('one', 'running'), agent('two', 'running'), agent('three', 'running')]
+  const clock = engine(on, undefined, () => agents)
+  await $.session.start(START)
+  const turn = $.turn as unknown as Record<'start' | 'complete', (input: object) => Promise<unknown>>
+  const end = (agentId: string, reason: string) => turn.complete({ agentId, reason, turnId: agentId, answer: '', durationMs: 1, isAborted: false })
+
+  // The engine still lists both as running when their turns end.
+  await clock.advance(240_000)
+  await end('one', 'answer')
+  await clock.advance(60_000)
+  await end('two', 'error')
+  const { alts } = await said($, 'desktop')
+  expect(alts).toContain(
+    'Subagents: 1 running, 2 earlier. Task three, Explore, since 12:00. Task two, Explore, failed 12:05 after 5 min. Task one, Explore, finished 12:04 after 4 min',
+  )
+  expect((await said($, 'terminal')).texts).toContain('finished 12:04 after 4 min')
+
+  // One that was stopped has no turn of its own to end; the next turn to end finds it.
+  agents = [agent('three', 'killed')]
+  await turn.complete({ reason: 'answer', turnId: 'main', answer: '', durationMs: 1, isAborted: false })
+  await clock.advance(2000)
+  expect((await said($, 'desktop')).alts).toContain('Subagents: none running, 3 earlier. Task three, Explore, stopped 12:05 after 5 min')
+
+  agents = [agent('one', 'running')]
+  await turn.start({ agentId: 'one', text: '', turnId: 'again' })
+  await clock.advance(2000)
+  expect((await said($, 'desktop')).alts).toContain('Subagents: 1 running, 2 earlier. Task one, Explore, since 12:05')
+})
+
+test('each list opens on its own', async ($, on) => {
+  engine(on)
+  await $.session.start(START)
+
+  for (let index = 1; index <= 9; index++) {
+    await write($, `/a/f${index}.ts`)
+  }
+
+  for (const surface of [...DRAWN, ...WRITTEN]) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ key: 'calls-more' }))?.text).toBe('Show 4 more')
+    await ui.press({ key: 'calls-more' })
+    expect((await ui.find({ key: 'calls-more' }))?.text).toBe('Show fewer')
+    expect((await ui.find({ key: 'files-more' }))?.text).toBe('Show 3 more')
+    await ui.press({ key: 'calls-more' })
+    await ui.unmount()
+  }
+})
+
+test('a call is noted by what it was for, and a connected tool by its name alone', () => {
+  expect(callNote('Bash', { command: 'ls -la', description: 'List  files\n' })).toBe('List files')
+  expect(callNote('Bash', { command: 'ls -la' })).toBe('ls -la')
+  expect(callNote('Edit', { file_path: '/a/b/c.ts', old_string: 'x' })).toBe('c.ts')
+  expect(callNote('WebFetch', { url: 'https://example.com/a?key=1', prompt: 'p' })).toBe('example.com')
+  expect(callNote('mcp__mail__send_message', { description: 'private', to: 'a@b.c' })).toBe('send message')
+  expect(callNote('Poll', {})).toBe('')
+  expect([400, 59_000, 240_000, 3_600_000, 5_400_000].map(lasted)).toEqual(['1 s', '59 s', '4 min', '1 h', '1 h 30 min'])
+})
+
+test('a subagent that ended before the dashboard loaded is not listed', async ($, on) => {
   engine(on, undefined, () => [agent('one', 'running'), agent('two', 'completed')])
   await $.session.start(START)
 
   const { alts } = await said($, 'desktop')
-  expect(alts).toContain('Subagents: Task one, Explore, since 12:00')
+  expect(alts).toContain('Subagents: 1 running, 0 earlier. Task one, Explore, since 12:00')
   expect(alts).not.toContain('Task two')
 })
 
@@ -253,9 +348,12 @@ test('resizing the pane itself is not animated', async ($, on) => {
   }
 })
 
-test('however much there is, one picture holds it', async ($, on) => {
-  const clock = engine(on, undefined, () => Array.from({ length: 12 }, (_, nth) => agent(`${nth} ${'&'.repeat(80)}`, 'running')))
+test('however much there is, each picture holds it', async ($, on) => {
+  let agents = Array.from({ length: 60 }, (_, nth) => agent(`${nth} ${'&'.repeat(80)}`, 'running'))
+  const clock = engine(on, undefined, () => agents)
   await $.session.start(START)
+  agents = agents.slice(0, 12)
+  await $.turn.complete({ reason: 'answer', turnId: 'main', answer: '', durationMs: 1, isAborted: false } as never)
 
   for (let nth = 0; nth < 90; nth++) {
     await write($, `/a/${'"'.repeat(60)}/${nth}${'&'.repeat(60)}.ts`)
@@ -263,11 +361,14 @@ test('however much there is, one picture holds it', async ($, on) => {
 
   await clock.advance(2000)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const long = async () => String((await ui.find({ type: 'Svg' }))?.props?.source).length
+  const long = async () => Math.max(...(await ui.findAll({ type: 'Svg' })).map(({ props }) => String(props?.source).length))
   expect((await ui.find({ key: 'files-more' }))?.text).toBe('Show 54 more')
 
   for (const press of ['open', 'close']) {
-    await ui.press({ key: 'files-more' })
+    for (const list of ['calls', 'helpers', 'files']) {
+      await ui.press({ key: `${list}-more` })
+    }
+
     expect(await long(), press).toBeLessThan(131_072)
     await clock.advance(2000)
     expect(await long(), press).toBeLessThan(131_072)
@@ -288,6 +389,11 @@ test('turns are bars that never flatten into ovals', () => {
       expect(Number(rx) * 2).toBeLessThanOrEqual(Math.min(Number(width), Number(height)))
     }
   }
+})
+
+test('a file has the icon of its kind', () => {
+  const names = ['a.test.ts', 'package.json', 'run.sh', 'Makefile', 'main.CSS', 'index.html', 'README.md', 'LICENSE', 'logo.png', 'rows.csv', 'a.mp4', '.env.local', 'yarn.lock', 'a.zip', '.gitignore', 'no-ending', 'constructor', '']
+  expect(names.map(fileKind)).toEqual(['code', 'data', 'shell', 'shell', 'style', 'web', 'text', 'text', 'image', 'table', 'media', 'lock', 'lock', 'archive', 'data', 'file', 'file', 'file'])
 })
 
 test('the words and colours', () => {
