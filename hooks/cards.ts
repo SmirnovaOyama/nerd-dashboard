@@ -309,28 +309,29 @@ export function activityCard(activity: Activity, shown: number, width: number): 
   }
 }
 
-type Mood = 'awake' | 'asleep' | 'upset'
+// Mint and rose are left out: on a ring they mean finished and failed.
+const RUNNING: readonly Hue[] = ['sky', 'gold', 'paleBlue', 'teal']
 
-/* A subagent, 30 points across: a plain dome with two eyes. They're open while it runs,
-   shut once it's done and drooping if it failed, and one that has ended is paler. */
-function face(hue: Hue, mood: Mood): Mark {
-  const eyes = {
-    awake: 'M10 14.6v1.2M20 14.6v1.2',
-    asleep: 'M7.8 15c1.1 1.5 3.3 1.5 4.4 0M17.8 15c1.1 1.5 3.3 1.5 4.4 0',
-    upset: 'M8 16.4l4-2.6M22 16.4l-4-2.6',
-  }[mood]
+/* Where a subagent stands, as a ring: open, with a dot, in its own colour while it runs,
+   and closed around a tick, a cross or a square once it finished, failed or was stopped. */
+function ring({ nth, endedAt, ending = 'finished' }: Helper): Mark {
+  const circle = (more: string) => `<circle cx="16" cy="17" r="12.5" stroke-width="4" ${more}/>`
+  const color = HUES[RUNNING[nth % RUNNING.length] ?? 'sky']
+  const drawn =
+    endedAt === undefined
+      ? `<g stroke="${color}">${circle('opacity=".3"')}<path d="M16 4.5A12.5 12.5 0 0 1 26.8 23.3" stroke-width="4"/><circle cx="16" cy="17" r="3.5" fill="${color}" stroke="none"/></g>`
+      : {
+          finished: `<g stroke="${HUES.mint}">${circle('')}<path d="M11.5 17.3l3.1 3 5.9-6.3" stroke-width="2.8"/></g>`,
+          failed: `<g stroke="${HUES.rose}">${circle('')}<path d="M12.5 13.5l7 7M19.5 13.5l-7 7" stroke-width="2.8"/></g>`,
+          stopped: `<g stroke="#8a867e">${circle('')}<rect x="12.5" y="13.5" width="7" height="7" rx="1.5" fill="#8a867e" stroke="none"/></g>`,
+        }[ending]
 
-  return plain(
-    'face',
-    `<g${mood === 'awake' ? '' : ' opacity=".55"'}><path d="M15 2C22.6 2 27.5 7 27.5 14.5v7.5c0 4-2 6-6 6h-13c-4 0-6-2-6-6v-7.5C2.5 7 7.4 2 15 2z" fill="${HUES[hue]}"/>` +
-      `<path d="${eyes}" fill="none" stroke="#fff" stroke-width="${mood === 'awake' ? 4 : 2.4}" stroke-linecap="round"/></g>`,
-  )
+  return plain('ring', `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${drawn}</g>`)
 }
 
 /* `running` and `past` are the ones to draw, and `counts` how many there are of each.
    One that ends keeps its key, so it slides down to its place under Earlier. */
 export function helpersCard(running: readonly Helper[], past: readonly Helper[], counts: { running: number; past: number }, width: number): Card {
-  const hues: readonly Hue[] = ['sky', 'gold', 'mint', 'teal', 'rose']
   const room = width - 2 * PAD - 42
   const isBare = running.length + past.length === 0
   const under = 44 + running.length * 44
@@ -353,7 +354,7 @@ export function helpersCard(running: readonly Helper[], past: readonly Helper[],
           ]),
       ...told.map(({ helper, about }, index) =>
         group(`helper-${helper.id}`, PAD, index < running.length ? 44 + index * 44 : from + (index - running.length) * 44, [
-          face(hues[helper.nth % hues.length] ?? 'sky', helper.endedAt === undefined ? 'awake' : helper.ending === 'failed' ? 'upset' : 'asleep'),
+          ring(helper),
           say('task', helper.description, 42, 15, { size: 14, weight: 500, room }),
           say('type', about, 42, 32, { as: helper.ending === 'failed' ? 'down' : 'm', room }),
         ]),

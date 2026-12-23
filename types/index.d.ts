@@ -15,7 +15,7 @@ export type Usage = {
   usd?: number
 }
 
-// A subagent, kept after it ends. `nth` is its place in the order they came, which picks its colour.
+// A subagent, kept after it ends. `nth` is its place in the order they came, which picks its colour while it runs.
 export type Helper = {
   id: string
   nth: number
