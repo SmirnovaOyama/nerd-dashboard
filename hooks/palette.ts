@@ -15,7 +15,7 @@ export const HUES = {
 export type Hue = keyof typeof HUES
 
 const WHITE = '#ffffff'
-const NIGHT = '#181714' // the journal's dark `bg`, a warm near-black
+export const NIGHT = '#181714' // the journal's dark `bg`, a warm near-black
 
 const channels = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16))
 

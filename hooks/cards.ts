@@ -1,12 +1,12 @@
 /* The dashboard's cards. Each is laid out in points from its own top left, and `stack`
    sets them one under another in one picture, so that when a card grows the ones below
-   can slide. `width` is the pane's, and the surface scales the picture down if that is
+   can slide. A card with a button under it is the last of its picture. `width` is the pane's, and the surface scales the picture down if that is
    ever too wide. */
 import type { Activity, ChangedFile, Helper, Usage } from '../types'
 import { ICONS } from './icons'
-import { type Hue, HUES, hueOf, shades, zone } from './palette'
+import { type Hue, HUES, hueOf, NIGHT, shades, zone } from './palette'
 import { group, type Mark, measure, plain, say, type Scene, shape } from './scene'
-import { clock, limitName, limitReset, moment, splitPath, tokens } from './words'
+import { clock, helperState, limitName, limitReset, moment, splitPath, tokens } from './words'
 
 export type Card = { key: string; height: number; marks: readonly Mark[]; alt: string }
 
@@ -225,7 +225,8 @@ export function limitsCard(usage: Usage, now: number, width: number): Card {
   }
 }
 
-export function activityCard(activity: Activity, width: number): Card {
+// `shown` is how many of the latest calls to list.
+export function activityCard(activity: Activity, shown: number, width: number): Card {
   const counts = Object.entries(activity.counts).sort((a, b) => b[1] - a[1])
   const total = counts.reduce((sum, [, count]) => sum + count, 0)
   const across = Math.floor((width - 2 * PAD + 4) / 16)
@@ -272,7 +273,29 @@ export function activityCard(activity: Activity, width: number): Card {
 
     return drawn
   })
-  const height = total === 0 ? 72 : y + 28 + PAD
+
+  // The latest calls, newest first. A call is keyed by its number, so the list moves down for a new one.
+  const top = y + 28 + 24
+  const end = width - 2 * PAD
+  const log = activity.recent
+    .map((call, index) => ({ ...call, nth: oldest + index }))
+    .slice(-shown)
+    .reverse()
+  const latest = log.map(({ tool, isError, at, note, nth }, index) => {
+    const color = HUES[hueOf(tool)]
+    const time = `${isError ? 'Failed ' : ''}${clock(at)}`
+    const name = Math.min(120, measure(tool, 13, 500))
+
+    return group(`log-${nth}`, PAD, top + 8 + index * 24, [
+      isError
+        ? shape('dot', 'circle', { cx: 6, cy: 10, r: 3.9 }, `fill="none" stroke="${color}" stroke-width="2.2"`)
+        : shape('dot', 'circle', { cx: 6, cy: 10, r: 5 }, `fill="${color}"`),
+      say('name', tool, 19, 14.5, { weight: 500, room: 120 }),
+      say('note', note, 19 + name + 8, 14.5, { as: 'm', room: end - 19 - name - 8 - measure(time, 13, 400) - 12 }),
+      say('time', time, end, 14.5, { as: isError ? 'down' : 'm', end: true }),
+    ])
+  })
+  const height = total === 0 ? 72 : top + 8 + log.length * 24 + 10
 
   return {
     key: 'activity',
@@ -280,37 +303,69 @@ export function activityCard(activity: Activity, width: number): Card {
     marks: [
       paper('n', 0, width, height),
       ...head('list', 'n', 'Activity', width, total === 0 ? '' : `${total} ${total === 1 ? 'call' : 'calls'}`),
-      ...(total === 0 ? [say('none', 'No tools used yet', PAD, 54, { as: 'm' })] : [...discs, ...pills]),
+      ...(total === 0 ? [say('none', 'No tools used yet', PAD, 54, { as: 'm' })] : [...discs, ...pills, say('latest', 'Latest', PAD, top, { as: 'n-i', weight: 500 }), ...latest]),
     ],
-    alt: total === 0 ? 'Activity: no tools used yet' : `Activity: ${counts.map(([tool, count]) => `${tool} ${count}`).join(', ')}`,
+    alt: total === 0 ? 'Activity: no tools used yet' : `Activity: ${counts.map(([tool, count]) => `${tool} ${count}`).join(', ')}. Latest: ${log.map(({ tool, isError, at, note }) => `${[tool, note].filter(Boolean).join(', ')}, ${isError ? 'failed ' : ''}${clock(at)}`).join('. ')}`,
   }
 }
 
-export function helpersCard(helpers: readonly Helper[], width: number): Card {
-  const height = helpers.length === 0 ? 72 : 44 + helpers.length * 44 + 6
+type Mood = 'awake' | 'asleep' | 'upset'
+
+/* A subagent's face, 32 points across: a round sprout, awake while it runs, asleep once
+   it's done, and upset if it failed. One that has ended is paler. */
+function face(hue: Hue, mood: Mood): Mark {
+  const line = `fill="none" stroke="${NIGHT}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"`
+  const leaf = hue === 'mint' ? HUES.teal : HUES.mint
+  const eyes = {
+    awake: `<circle cx="11" cy="19.5" r="1.7" fill="${NIGHT}"/><circle cx="21" cy="19.5" r="1.7" fill="${NIGHT}"/><path d="M14 22.2c1.2 1.3 2.8 1.3 4 0" ${line}/>`,
+    asleep: `<path d="M9 19.2c1.1 1.4 2.9 1.4 4 0M19 19.2c1.1 1.4 2.9 1.4 4 0" ${line}/><circle cx="16" cy="23" r="1.1" fill="${NIGHT}"/>`,
+    upset: `<path d="M9.4 18l2.8 1.7-2.8 1.7M22.6 18l-2.8 1.7 2.8 1.7M14 24.2c1.2-1.3 2.8-1.3 4 0" ${line}/>`,
+  }[mood]
+
+  return plain(
+    'face',
+    `<g${mood === 'awake' ? '' : ' opacity=".6"'}><path d="M16 9.5c0-1.8.1-3 0-4.6" fill="none" stroke="${leaf}" stroke-width="2" stroke-linecap="round"/>` +
+      `<path d="M16 6C15.4 2.6 12.6 1 8.9 1.6 9.5 5 12.3 6.7 16 6zM16 6c.6-3.4 3.4-5 7.1-4.4C22.5 5 19.7 6.7 16 6z" fill="${leaf}"/>` +
+      `<path d="M16 8.5C7.5 8.5 1.5 13 1.5 20S7.5 31 16 31s14.5-4 14.5-11S24.5 8.5 16 8.5z" fill="${HUES[hue]}"/>` +
+      `<ellipse cx="7.4" cy="23" rx="2.3" ry="1.5" fill="#fff" opacity=".45"/><ellipse cx="24.6" cy="23" rx="2.3" ry="1.5" fill="#fff" opacity=".45"/>${eyes}</g>`,
+  )
+}
+
+/* `running` and `past` are the ones to draw, and `counts` how many there are of each.
+   One that ends keeps its key, so it slides down to its place under Earlier. */
+export function helpersCard(running: readonly Helper[], past: readonly Helper[], counts: { running: number; past: number }, width: number): Card {
   const hues: readonly Hue[] = ['sky', 'gold', 'mint', 'teal', 'rose']
   const room = width - 2 * PAD - 42
+  const isBare = running.length + past.length === 0
+  const under = 44 + running.length * 44
+  const from = under + (past.length === 0 ? 0 : running.length === 0 ? 24 : 30)
+  const height = isBare ? 72 : from + past.length * 44 + 6
+  const told = [...running, ...past].map(helper => ({ helper, about: `${helper.type}, ${helperState(helper)}` }))
 
   return {
     key: 'helpers',
     height,
     marks: [
       paper('pink', 0, width, height),
-      ...head('users', 'pink', 'Subagents', width, helpers.length === 0 ? '' : `${helpers.length} running`),
-      ...(helpers.length === 0 ? [say('none', 'None running', PAD, 54, { as: 'm' })] : []),
-      ...helpers.map((helper, index) =>
-        group(`helper-${helper.id}`, PAD, 44 + index * 44, [
-          shape('face', 'circle', { cx: 15, cy: 18, r: 15, fill: HUES[hues[index % hues.length] ?? 'sky'] }),
-          plain('person', '<circle class="pink-b" cx="15" cy="14" r="4.5"/><path class="pink-b" d="M7 27a8 7 0 0 1 16 0z"/>'),
+      ...head('sprout', 'pink', 'Subagents', width, isBare ? '' : counts.running === 0 ? 'None running' : `${counts.running} running`),
+      ...(isBare ? [say('none', 'None yet', PAD, 54, { as: 'm' })] : []),
+      ...(past.length === 0
+        ? []
+        : [
+            say('earlier', 'Earlier', PAD, from - 10, { as: 'pink-i', weight: 500 }),
+            say('earlier-count', String(counts.past), width - PAD, from - 10, { as: 'pink-i', end: true }),
+          ]),
+      ...told.map(({ helper, about }, index) =>
+        group(`helper-${helper.id}`, PAD, index < running.length ? 44 + index * 44 : from + (index - running.length) * 44, [
+          face(hues[helper.nth % hues.length] ?? 'sky', helper.endedAt === undefined ? 'awake' : helper.ending === 'failed' ? 'upset' : 'asleep'),
           say('task', helper.description, 42, 15, { size: 14, weight: 500, room }),
-          say('type', `${helper.type}, since ${clock(helper.startedAt)}`, 42, 32, { as: 'm', room }),
+          say('type', about, 42, 32, { as: helper.ending === 'failed' ? 'down' : 'm', room }),
         ]),
       ),
     ],
-    alt:
-      helpers.length === 0
-        ? 'Subagents: none running'
-        : `Subagents: ${helpers.map(({ description, type, startedAt }) => `${description}, ${type}, since ${clock(startedAt)}`).join('. ')}`,
+    alt: isBare
+      ? 'Subagents: none yet'
+      : `Subagents: ${counts.running === 0 ? 'none' : counts.running} running, ${counts.past} earlier. ${told.map(({ helper, about }) => `${helper.description}, ${about}`).join('. ')}`,
   }
 }
 
@@ -322,7 +377,7 @@ export function filesCard(files: readonly ChangedFile[], total: number, width: n
     const { name, folder } = splitPath(file.path)
     const ending = name.includes('.') ? (name.split('.').at(-1) ?? '') : ''
 
-    return { file, name, ending, hue: hueOf(ending), folder: [file.isNew && 'New', folder].filter(Boolean).join(', in ') }
+    return { file, name, ending, hue: hueOf(ending), folder: [file.isGone ? 'Deleted' : file.isNew && 'New', folder].filter(Boolean).join(', in ') }
   })
 
   return {
@@ -344,8 +399,13 @@ export function filesCard(files: readonly ChangedFile[], total: number, width: n
           say('ending', ending === '' ? 'file' : ending, 16, 22, { size: 11, weight: 600, as: `${hue}-i`, middle: true, room: 28 }),
           say('name', name, 42, 15, { size: 14, weight: 500, room }),
           say('folder', folder, 42, 32, { as: 'm', room }),
-          say('removed', removed, end, 15, { as: 'down', weight: 600, end: true }),
-          say('added', `+${file.added}`, end - measure(removed, 13, 600) - 8, 15, { as: 'up', weight: 600, end: true }),
+          // One whose lines weren't counted, such as an image, is listed without figures.
+          ...(changed === 0
+            ? []
+            : [
+                say('removed', removed, end, 15, { as: 'down', weight: 600, end: true }),
+                say('added', `+${file.added}`, end - measure(removed, 13, 600) - 8, 15, { as: 'up', weight: 600, end: true }),
+              ]),
           ...Array.from({ length: 5 }, (_, block) =>
             shape(`block-${block}`, 'rect', { fill: changed === 0 ? '#a7a49e' : block < green ? HUES.mint : HUES.rose }, `x="${end - 58 + block * 12}" y="24" width="10" height="7" rx="3.5"`),
           ),

@@ -2,16 +2,18 @@
 
 A colourful dashboard for your [Claude Code](https://claude.com/claude-code) session. It sits beside the chat and keeps itself up to date while you work.
 
-<img src="docs/screenshot.png" width="400" alt="The dashboard beside a session: a context ring at 22% with a bar for each turn, the start time and cost, the 5-hour limit at 39% and the weekly limit at 21%, one dot for each of 68 tool calls, no subagents running, and no files changed yet.">
+<img src="docs/screenshot.png" width="400" alt="The dashboard with sample figures: context, start time and cost, limits, a dot for each tool call with the latest calls listed below, running and earlier subagents, and the files changed.">
 
 ## What it shows
 
 - **Context:** how full the context window is, what fills it, and how it grew turn by turn
 - **Started and cost:** when the session began, and what it has cost so far (an estimate)
 - **Limits:** how much of each usage limit is gone, and when it resets
-- **Activity:** one dot for each tool call, in order, with a ring for a call that failed
-- **Subagents:** which ones are running, and since when
-- **Files changed:** the lines added and removed in each file, newest first
+- **Activity:** one dot for each tool call, in order, with a ring for a call that failed, then the latest calls with their times and what each was for
+- **Subagents:** which ones are running and since when, then the earlier ones: whether each finished, failed or was stopped, and after how long
+- **Files changed:** the lines added and removed in each file, newest first, including edits made by shell commands
+
+The latest calls, earlier subagents and changed files each have a **Show more** button when there are more to see.
 
 Sizes ease and digits roll when a number changes. It follows light and dark mode, and if you've turned on reduced motion, nothing moves.
 
@@ -42,7 +44,8 @@ The desktop and mobile apps draw the cards. The terminal and VS Code show the sa
 ## Good to know
 
 - It counts from the moment it loads, so tool calls and file changes made before that aren't included.
-- **Files changed** covers Claude's Edit and Write tools. A file changed by a shell command isn't listed.
+- **Files changed** covers Claude's Edit and Write tools, and shell commands when Claude Code reports what they changed, as it does in the desktop app. Edits made by a shell command that failed aren't counted.
+- A call to a connected (MCP) tool is noted by the tool's name only, never by what was sent to it.
 - The limits show up only when Claude Code has them for your account.
 - It makes no network requests, and its figures stay in the session.
 
