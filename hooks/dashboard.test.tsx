@@ -20,7 +20,7 @@ const PANE = {
     isFocused: false,
     bodyColumns: 44,
     placement: 'dock',
-    scroll: { offset: 0, bodyRows: 40 },
+    scroll: { offset: 0, bodyRows: 200 },
     view: {},
   },
 } as const
@@ -229,20 +229,29 @@ test('any file name or task can be drawn', async ($, on) => {
   }
 })
 
-test('a long list opens and closes', async ($, on) => {
+test('a long list turns its pages, and the first and last have one button', async ($, on) => {
   engine(on)
   await $.session.start(START)
 
-  for (let index = 1; index <= 8; index++) {
+  for (let index = 1; index <= 14; index++) {
     await write($, `/a/f${index}.ts`)
   }
 
-  for (const surface of [...DRAWN, ...WRITTEN]) {
+  for (const surface of ['mobile', ...WRITTEN] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ key: 'files-more' }))?.text).toBe('Show 2 more')
-    await ui.press({ key: 'files-more' })
-    expect((await ui.find({ key: 'files-more' }))?.text).toBe('Show fewer')
-    await ui.press({ key: 'files-more' })
+    const about = async () => [...(await ui.findAll({ type: 'Text' })).map(({ text }) => text), ...(await ui.findAll({ type: 'Svg' })).map(({ props }) => String(props?.alt))].join('\n')
+    expect(await ui.find({ key: 'files-newer' })).toBeUndefined()
+    expect(await about()).toContain('1–6 of 14')
+    await ui.press({ key: 'files-older' })
+    expect(await about()).toContain('7–12 of 14')
+    expect(await about()).toContain('f8.ts')
+    expect(await about()).not.toContain('f9.ts,')
+    await ui.press({ key: 'files-older' })
+    expect(await about()).toContain('13–14 of 14')
+    expect(await ui.find({ key: 'files-older' })).toBeUndefined()
+    await ui.press({ key: 'files-newer' })
+    await ui.press({ key: 'files-newer' })
+    expect(await about()).toContain('1–6 of 14')
     await ui.unmount()
   }
 })
@@ -296,7 +305,7 @@ test('a subagent that ends moves to the earlier ones, and wakes on a new turn', 
   expect((await said($, 'desktop')).alts).toContain('Subagents: 1 running, 2 earlier. Task one, Explore, since 12:05')
 })
 
-test('each list opens on its own', async ($, on) => {
+test('each list turns on its own, and an earlier page of calls stays put when a new one comes', async ($, on) => {
   engine(on)
   await $.session.start(START)
 
@@ -304,15 +313,22 @@ test('each list opens on its own', async ($, on) => {
     await write($, `/a/f${index}.ts`)
   }
 
-  for (const surface of [...DRAWN, ...WRITTEN]) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ key: 'calls-more' }))?.text).toBe('Show 4 more')
-    await ui.press({ key: 'calls-more' })
-    expect((await ui.find({ key: 'calls-more' }))?.text).toBe('Show fewer')
-    expect((await ui.find({ key: 'files-more' }))?.text).toBe('Show 3 more')
-    await ui.press({ key: 'calls-more' })
-    await ui.unmount()
-  }
+  const ui = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  const about = async () => (await ui.findAll({ type: 'Svg' })).map(({ props }) => String(props?.alt)).join('\n')
+  const range = async () => (await ui.findAll({ type: 'Text' })).map(({ text }) => text).join('\n')
+  await ui.press({ key: 'calls-older' })
+  expect(await range()).toContain('6–9 of 9')
+  expect(await range()).toContain('1–6 of 9')
+  expect(await about()).toContain('Earlier: Write, f4.ts, 12:00. Write, f3.ts, 12:00. Write, f2.ts, 12:00. Write, f1.ts, 12:00')
+
+  await bash($, 'ls')
+  expect(await range()).toContain('7–10 of 10')
+  expect(await about()).toContain('Earlier: Write, f4.ts, 12:00')
+  await ui.press({ key: 'calls-newer' })
+  await ui.press({ key: 'calls-newer' })
+  expect(await range()).toContain('1–5 of 10')
+  expect(await about()).toContain('Latest: Bash, ls, 12:00')
+  await ui.unmount()
 })
 
 test('a call is noted by what it was for, and a connected tool by its name alone', () => {
@@ -363,39 +379,76 @@ test('a change eases from where it was, and then rests', async ($, on) => {
   await ui.unmount()
 })
 
-test('a picture says how tall it is, and one with an open list changes in one step', async ($, on) => {
-  const clock = engine(on)
+test('a picture says how tall it is, and turning a page never changes that', async ($, on) => {
+  const clock = engine(on, undefined, () => Array.from({ length: 7 }, (_, nth) => agent(`${nth}`, 'running')))
   await $.session.start(START)
 
-  for (let nth = 0; nth < 30; nth++) {
-    await bash($, 'ls')
+  for (let nth = 0; nth < 23; nth++) {
+    await write($, `/a/${nth}.ts`)
   }
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await clock.advance(2000)
   const pictures = async () => (await ui.findAll({ type: 'Svg' })).map(({ props }) => ({ source: String(props?.source), height: Number(props?.height) }))
+  const first = await pictures()
+  expect(first.length).toBe(3)
 
-  for (const { source, height } of await pictures()) {
+  for (const { source, height } of first) {
     expect(height).toBeGreaterThan(0)
     expect(source).toContain(` height="${height}" viewBox`)
   }
 
-  const closed = (await pictures())[0]?.height ?? 0
-  await ui.press({ key: 'calls-more' })
-  expect((await pictures())[0]?.height).toBeGreaterThan(closed)
-  expect((await pictures())[0]?.source).not.toContain('@keyframes')
+  for (const list of ['calls', 'helpers', 'files']) {
+    let turns = 0
 
-  await write($, '/a/new.ts')
-  const [top] = await pictures()
-  expect(top?.source).toContain('new.ts')
-  expect(top?.source).not.toContain('@keyframes')
+    for (; (await ui.find({ key: `${list}-older` })) !== undefined; turns++) {
+      await ui.press({ key: `${list}-older` })
+      const now = await pictures()
+      expect(now.map(({ height }) => height)).toEqual(first.map(({ height }) => height))
+      expect(now.map(({ source }) => source).join('')).not.toContain('@keyframes')
+    }
 
-  // What's drawn again without a change is the same picture, which the app then keeps.
-  await clock.advance(2000)
-  expect((await pictures())[0]?.source).toBe(top?.source)
+    expect(turns).toBeGreaterThan(0)
+  }
 
-  await ui.press({ key: 'calls-more' })
-  expect((await pictures())[0]?.height).toBe(closed)
   await ui.unmount()
+})
+
+test('the desktop pane fits its height, and subagents and files share a place when it is short', async ($, on) => {
+  const clock = engine(on, undefined, () => Array.from({ length: 9 }, (_, nth) => agent(`${nth}`, 'running')))
+  await $.session.start(START)
+
+  for (let nth = 0; nth < 20; nth++) {
+    await write($, `/a/${nth}.ts`)
+  }
+
+  let shared = 0
+
+  for (const bodyRows of [45, 48, 52, 57, 62, 70, 90]) {
+    await clock.advance(2000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, scroll: { offset: 0, bodyRows } } })
+    await clock.advance(2000)
+
+    for (const side of ['helpers', 'files']) {
+      const heights = (await ui.findAll({ type: 'Svg' })).map(({ props }) => Number(props?.height))
+      const isShared = (await ui.find({ key: 'side' })) !== undefined
+      expect(heights.length).toBe(isShared ? 2 : 3)
+      // Each picture has a row of buttons under it, and everything is a little apart.
+      expect(heights.reduce((sum, height) => sum + height + 20, 0) + (heights.length * 2 - 1) * 5, `${bodyRows}`).toBeLessThanOrEqual(bodyRows * 20)
+
+      if (isShared) {
+        shared++
+        expect((await ui.find({ key: `${side}-older` }))?.text).toBe('Older')
+        expect((await ui.find({ key: 'side' }))?.text).toBe(side === 'helpers' ? 'Files changed 20' : 'Subagents 9')
+        await ui.press({ key: 'side' })
+      }
+    }
+
+    await ui.unmount()
+  }
+
+  expect(shared).toBeGreaterThan(0)
+  expect(shared).toBeLessThan(14)
 })
 
 test('resizing the pane itself is not animated', async ($, on) => {
@@ -423,16 +476,15 @@ test('however much there is, each picture holds it', async ($, on) => {
   await clock.advance(2000)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const long = async () => Math.max(...(await ui.findAll({ type: 'Svg' })).map(({ props }) => String(props?.source).length))
-  expect((await ui.find({ key: 'files-more' }))?.text).toBe('Show 54 more')
 
-  for (const press of ['open', 'close']) {
+  for (const way of ['older', 'newer']) {
     for (const list of ['calls', 'helpers', 'files']) {
-      await ui.press({ key: `${list}-more` })
+      await ui.press({ key: `${list}-${way}` })
     }
 
-    expect(await long(), press).toBeLessThan(131_072)
+    expect(await long(), way).toBeLessThan(131_072)
     await clock.advance(2000)
-    expect(await long(), press).toBeLessThan(131_072)
+    expect(await long(), way).toBeLessThan(131_072)
   }
 
   await ui.unmount()

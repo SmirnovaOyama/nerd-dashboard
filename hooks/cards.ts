@@ -14,6 +14,8 @@ const PAD = 16
 const GAP = 6
 const ROUND = 20
 const NEARLY_FULL = 90
+// From one row of a list to the next.
+export const PITCH = { calls: 24, helpers: 44, files: 46 }
 
 const PLAIN =
   '.t{fill:#181714}.m{fill:#4f4d46}.r{fill:#a7a49e}.up{fill:#0a5f40}.down{fill:#a81f1f}.n-b{fill:#f0eee9}.n-p{fill:#ffffff}.n-i{fill:#4f4d46;color:#4f4d46}' +
@@ -226,7 +228,9 @@ export function limitsCard(usage: Usage, now: number, width: number): Card {
 }
 
 // `shown` is how many of the latest calls to list.
-export function activityCard(activity: Activity, shown: number, width: number): Card {
+/* A list shows `size` rows, from the one numbered `from`. Its card is as tall on a last page
+   with fewer rows as on a full one. */
+export function activityCard(activity: Activity, from: number, size: number, width: number): Card {
   const counts = Object.entries(activity.counts).sort((a, b) => b[1] - a[1])
   const total = counts.reduce((sum, [, count]) => sum + count, 0)
   const across = Math.floor((width - 2 * PAD + 4) / 16)
@@ -279,14 +283,15 @@ export function activityCard(activity: Activity, shown: number, width: number): 
   const end = width - 2 * PAD
   const log = activity.recent
     .map((call, index) => ({ ...call, nth: oldest + index }))
-    .slice(-shown)
     .reverse()
+    .slice(from, from + size)
+  const title = from > 0 ? 'Earlier' : 'Latest'
   const latest = log.map(({ tool, isError, at, note, nth }, index) => {
     const color = HUES[hueOf(tool)]
     const time = `${isError ? 'Failed ' : ''}${clock(at)}`
     const name = Math.min(120, measure(tool, 13, 500))
 
-    return group(`log-${nth}`, PAD, top + 8 + index * 24, [
+    return group(`log-${nth}`, PAD, top + 8 + index * PITCH.calls, [
       isError
         ? shape('dot', 'circle', { cx: 6, cy: 10, r: 3.9 }, `fill="none" stroke="${color}" stroke-width="2.2"`)
         : shape('dot', 'circle', { cx: 6, cy: 10, r: 5 }, `fill="${color}"`),
@@ -295,7 +300,7 @@ export function activityCard(activity: Activity, shown: number, width: number): 
       say('time', time, end, 14.5, { as: isError ? 'down' : 'm', end: true }),
     ])
   })
-  const height = total === 0 ? 72 : top + 8 + log.length * 24 + 10
+  const height = total === 0 ? 72 : top + 8 + Math.min(size, activity.recent.length) * PITCH.calls + 10
 
   return {
     key: 'activity',
@@ -303,9 +308,9 @@ export function activityCard(activity: Activity, shown: number, width: number): 
     marks: [
       paper('n', 0, width, height),
       ...head('list', 'n', 'Activity', width, total === 0 ? '' : `${total} ${total === 1 ? 'call' : 'calls'}`),
-      ...(total === 0 ? [say('none', 'No tools used yet', PAD, 54, { as: 'm' })] : [...discs, ...pills, say('latest', 'Latest', PAD, top, { as: 'n-i', weight: 500 }), ...latest]),
+      ...(total === 0 ? [say('none', 'No tools used yet', PAD, 54, { as: 'm' })] : [...discs, ...pills, say('latest', title, PAD, top, { as: 'n-i', weight: 500 }), ...latest]),
     ],
-    alt: total === 0 ? 'Activity: no tools used yet' : `Activity: ${counts.map(([tool, count]) => `${tool} ${count}`).join(', ')}. Latest: ${log.map(({ tool, isError, at, note }) => `${[tool, note].filter(Boolean).join(', ')}, ${isError ? 'failed ' : ''}${clock(at)}`).join('. ')}`,
+    alt: total === 0 ? 'Activity: no tools used yet' : `Activity: ${counts.map(([tool, count]) => `${tool} ${count}`).join(', ')}. ${title}: ${log.map(({ tool, isError, at, note }) => `${[tool, note].filter(Boolean).join(', ')}, ${isError ? 'failed ' : ''}${clock(at)}`).join('. ')}`,
   }
 }
 
@@ -329,14 +334,18 @@ function ring({ nth, endedAt, ending = 'finished' }: Helper): Mark {
   return plain('ring', `<g fill="none" stroke-linecap="round" stroke-linejoin="round">${drawn}</g>`)
 }
 
-/* `running` and `past` are the ones to draw, and `counts` how many there are of each.
+/* `helpers` are the ones to draw, running ones first, and `counts` how many there are of each.
    One that ends keeps its key, so it slides down to its place under Earlier. */
-export function helpersCard(running: readonly Helper[], past: readonly Helper[], counts: { running: number; past: number }, width: number): Card {
+export function helpersCard(helpers: readonly Helper[], counts: { running: number; past: number }, size: number, width: number): Card {
+  const running = helpers.filter(({ endedAt }) => endedAt === undefined)
+  const past = helpers.filter(({ endedAt }) => endedAt !== undefined)
+  const total = counts.running + counts.past
   const room = width - 2 * PAD - 42
-  const isBare = running.length + past.length === 0
-  const under = 44 + running.length * 44
+  const isBare = helpers.length === 0
+  const under = 44 + running.length * PITCH.helpers
   const from = under + (past.length === 0 ? 0 : running.length === 0 ? 24 : 30)
-  const height = isBare ? 72 : from + past.length * 44 + 6
+  const full = 44 + Math.min(size, total) * PITCH.helpers + (counts.past === 0 ? 0 : counts.running === 0 ? 24 : 30) + 6
+  const height = isBare ? 72 : full
   const told = [...running, ...past].map(helper => ({ helper, about: `${helper.type}, ${helperState(helper)}` }))
 
   return {
@@ -353,7 +362,7 @@ export function helpersCard(running: readonly Helper[], past: readonly Helper[],
             say('earlier-count', String(counts.past), width - PAD, from - 10, { as: 'pink-i', end: true }),
           ]),
       ...told.map(({ helper, about }, index) =>
-        group(`helper-${helper.id}`, PAD, index < running.length ? 44 + index * 44 : from + (index - running.length) * 44, [
+        group(`helper-${helper.id}`, PAD, index < running.length ? 44 + index * PITCH.helpers : from + (index - running.length) * PITCH.helpers, [
           ring(helper),
           say('task', helper.description, 42, 15, { size: 14, weight: 500, room }),
           say('type', about, 42, 32, { as: helper.ending === 'failed' ? 'down' : 'm', room }),
@@ -366,8 +375,8 @@ export function helpersCard(running: readonly Helper[], past: readonly Helper[],
   }
 }
 
-export function filesCard(files: readonly ChangedFile[], total: number, width: number): Card {
-  const height = files.length === 0 ? 72 : 44 + files.length * 46 + 4
+export function filesCard(files: readonly ChangedFile[], total: number, size: number, width: number): Card {
+  const height = files.length === 0 ? 72 : 44 + Math.min(size, total) * PITCH.files + 4
   const end = width - 2 * PAD
   const room = end - 100 - 42
   const rows = files.map(file => {
@@ -391,7 +400,7 @@ export function filesCard(files: readonly ChangedFile[], total: number, width: n
         const green = changed === 0 ? 0 : Math.round((file.added / changed) * 5)
         const removed = `−${file.removed}`
 
-        return group(`file-${file.path}`, PAD, 44 + index * 46, [
+        return group(`file-${file.path}`, PAD, 44 + index * PITCH.files, [
           plain('tag', `<rect class="sky-b" x="-6" y="-3" width="${end + 12}" height="43"/><rect class="${hue}-p" x="0" y="2" width="32" height="32" rx="10"/>`),
           plain('kind', `<svg class="${hue}-i" x="6" y="8" width="20" height="20" viewBox="0 0 24 24" style="fill:none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${FILES[kind]}</svg>`),
           say('name', name, 42, 15, { size: 14, weight: 500, room }),
