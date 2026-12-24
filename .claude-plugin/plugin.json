@@ -1,6 +1,6 @@
 {
   "name": "oyama-dashboard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A colourful session dashboard beside the chat: context, limits, cost, activity, subagents and changed files on flat paper cards.",
   "author": { "name": "SmirnovaOyama", "url": "https://github.com/SmirnovaOyama" },
   "repository": "https://github.com/SmirnovaOyama/nerd-dashboard",

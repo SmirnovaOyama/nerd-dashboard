@@ -15,7 +15,7 @@ type Group = { kind: 'group'; key: string; x: number; y: number; marks: readonly
 type Plain = { kind: 'plain'; key: string; markup: string }
 export type Mark = Shape | Words | Group | Plain
 
-export type Scene = { width: number; height: number; root: Group; alt: string }
+export type Scene = { width: number; height: number; root: Group; alt: string; lang?: string }
 export type Drawing = { source: string; height: number; isMoving: boolean }
 
 export const EASE_MS = 560
@@ -24,6 +24,8 @@ const FADE_MS = 220
 const SPRING =
   'linear(0,.045 4.2%,.145 8.3%,.265 12.5%,.386 16.7%,.497 20.8%,.595 25%,.677 29.2%,.746 33.3%,.801 37.5%,.846 41.7%,.881 45.8%,.909 50%,.93 54.2%,.947 58.3%,.96 62.5%,.97 66.7%,.977 70.8%,.983 75%,.987 79.2%,.99 83.3%,.993 87.5%,.995 91.7%,.996 95.8%,1)'
 const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif"
+// Without a face of its own, Japanese can come out in the Chinese shapes of its characters.
+const FONTS: Record<string, string> = { ja: "system-ui, -apple-system, 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP', sans-serif" }
 
 // A colour changes at once: blue on its way to gold would go through grey.
 const COLORS = new Set(['fill', 'stroke'])
@@ -282,7 +284,7 @@ export function draw(scene: Scene, paint: string, before?: Scene): Drawing {
   return {
     height,
     source:
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${height}" viewBox="0 0 ${scene.width} ${height}" preserveAspectRatio="none" font-family="${FONT}" style="font-variant-numeric:tabular-nums">` +
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${height}" viewBox="0 0 ${scene.width} ${height}" preserveAspectRatio="none" font-family="${FONTS[scene.lang ?? ''] ?? FONT}" lang="${scene.lang ?? 'en'}" xml:lang="${scene.lang ?? 'en'}" style="font-variant-numeric:tabular-nums">` +
       `<style>${paint}${motion}</style>${masks === '' && clips.length === 0 ? '' : `<defs>${masks}${clips.join('')}</defs>`}${body}</svg>`,
     isMoving,
   }
