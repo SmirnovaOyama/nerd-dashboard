@@ -2,7 +2,7 @@
 
 A colourful dashboard for your [Claude Code](https://claude.com/claude-code) session. It sits beside the chat and keeps itself up to date while you work.
 
-<img src="docs/screenshot.png" width="400" alt="The dashboard with sample figures: context, start time and cost, limits, a dot for each tool call with the latest calls listed below, running and earlier subagents, and the files changed.">
+<img src="docs/screenshot.png" width="400" alt="The dashboard with sample figures: context, start time and cost, limits, a dot for each tool call with the latest calls listed below, running and earlier subagents, and the files changed, with arrows to turn the pages of each list.">
 
 ## What it shows
 
