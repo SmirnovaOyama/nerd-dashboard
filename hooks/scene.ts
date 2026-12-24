@@ -6,9 +6,11 @@
    and a number rolls as its Odometer does: each digit through the ones between, up when
    the number rises and down when it falls. */
 
+import { bare, type Reading, readings } from './kana'
+
 type Place = Record<string, number | string>
 type Shape = { kind: 'shape'; key: string; tag: 'rect' | 'circle' | 'path'; at: Place; rest: string; enter: Place | undefined }
-type Words = { kind: 'words'; key: string; text: string; x: number; y: number; size: number; weight: number; as: string; anchor: 'start' | 'middle' | 'end' }
+type Words = { kind: 'words'; key: string; text: string; x: number; y: number; size: number; weight: number; as: string; anchor: 'start' | 'middle' | 'end'; over: readonly Reading[] }
 // `within` keeps a group's marks inside that size, which eases like any other.
 type Within = { width: number; height: number; rx: number }
 type Group = { kind: 'group'; key: string; x: number; y: number; marks: readonly Mark[]; within: Within | undefined }
@@ -58,7 +60,7 @@ export function measure(text: string, size: number, weight = 500): number {
   const face = FACES[`${size}/${weight}`]
   let ems = 0
 
-  for (const letter of text) {
+  for (const letter of bare(text)) {
     const code = letter.codePointAt(0) ?? 0
     ems +=
       face?.[isDigit(letter) ? '0' : letter] ??
@@ -85,10 +87,14 @@ function fit(text: string, room: number, size: number, weight: number) {
 type Say = { size?: number; weight?: number; as?: string; end?: true; middle?: true; room?: number }
 
 export function say(key: string, text: string, x: number, y: number, { size = 13, weight = 400, as = 't', end, middle, room }: Say = {}): Mark {
+  const { text: all, over } = readings(text)
+  const shown = room === undefined ? all : fit(all, room, size, weight)
+
   return {
     kind: 'words',
     key,
-    text: room === undefined ? text : fit(text, room, size, weight),
+    text: shown,
+    over: shown === all ? over : over.filter(({ to }) => to < [...shown].length),
     x: round(x),
     y: round(y),
     size,
@@ -145,8 +151,48 @@ export function draw(scene: Scene, paint: string, before?: Scene): Drawing {
     return `<${tag} ${attributes} ${rest}${start}/>`
   }
 
-  const line = ({ x, y, size, weight, as, anchor }: Words, inner: string, style = '') =>
-    `<text class="${as}" x="${x}" y="${y}" font-size="${size}" font-weight="${weight}"${anchor === 'start' ? '' : ` text-anchor="${anchor}"`}${style === '' ? '' : ` style="${style}"`}>${inner}</text>`
+  const smallOf = (size: number) => Math.max(7, size * 0.5)
+
+  /* A line is set by its outermost letters, so a reading wider than the word at that end of the
+     line would push the word in. This is how far it hangs over, to take back. */
+  function hang({ text, size, anchor, over }: Words) {
+    const end = anchor === 'start' ? over.find(({ from: first }) => first === 0) : anchor === 'end' ? over.find(({ to }) => to === [...text].length) : undefined
+    const wide = end === undefined ? 0 : Math.max(0, ([...end.kana].length * smallOf(size) - (end.to - end.from) * size) / 2)
+
+    return anchor === 'start' ? -wide : wide
+  }
+
+  /* The letters with their readings. Each goes back over its characters, which are as wide as the
+     line is tall, and what follows goes on from where they end, so nothing has to be measured. */
+  function read({ over, size }: Words, letters: readonly string[]) {
+    if (over.length === 0) {
+      return letters.join('')
+    }
+
+    const small = smallOf(size)
+    const up = round(size * 0.94)
+    const drawn = [...letters]
+
+    for (const { from: first, to, kana } of over) {
+      const [under, above] = [(to - first) * size, [...kana].length * small]
+      const next = drawn[to]
+      drawn[to - 1] += `<tspan font-size="${small}" font-weight="500" dx="${round(-(under + above) / 2)}" dy="${-up}">${clean(kana)}</tspan>`
+
+      if (next !== undefined) {
+        drawn[to] = `<tspan dx="${round((under - above) / 2)}" dy="${up}">${next}</tspan>`
+      }
+    }
+
+    return drawn.join('')
+  }
+
+  const written = (words: Words) => read(words, [...words.text].map(clean))
+
+  const line = (words: Words, inner: string, style = '') => {
+    const { x, y, size, weight, as, anchor } = words
+
+    return `<text class="${as}" x="${round(x + hang(words))}" y="${y}" font-size="${size}" font-weight="${weight}"${anchor === 'start' ? '' : ` text-anchor="${anchor}"`}${style === '' ? '' : ` style="${style}"`}>${inner}</text>`
+  }
 
   // One place of a number: a window a line tall, onto the digits between the old and the new.
   function reel(words: Words, index: number, was: number, isUp: boolean) {
@@ -175,14 +221,14 @@ export function draw(scene: Scene, paint: string, before?: Scene): Drawing {
 
   function drawWords(words: Words, was?: Words) {
     if (was === undefined || (was.text === words.text && was.x === words.x && was.y === words.y)) {
-      return line(words, clean(words.text))
+      return line(words, written(words))
     }
 
     const [dx, dy] = [round(was.x - words.x), round(was.y - words.y)]
     const slide = dx === 0 && dy === 0 ? '' : from(`transform:translate(${dx}px,${dy}px)`)
 
     if (was.text === words.text) {
-      return line(words, clean(words.text), slide)
+      return line(words, written(words), slide)
     }
 
     const isUp = amount(words.text) >= amount(was.text)
@@ -192,8 +238,9 @@ export function draw(scene: Scene, paint: string, before?: Scene): Drawing {
     if (isSame) {
       // The digits that change are clear in the line itself, and roll over their own places.
       const reels: string[] = []
-      const inner = [...words.text]
-        .map((letter, index) => {
+      const inner = read(
+        words,
+        [...words.text].map((letter, index) => {
           if (letter === was.text[index] || !isDigit(letter)) {
             return clean(letter)
           }
@@ -201,15 +248,15 @@ export function draw(scene: Scene, paint: string, before?: Scene): Drawing {
           reels.push(reel(words, index, Number(was.text[index]), isUp))
 
           return `<tspan fill-opacity="0">${letter}</tspan>`
-        })
-        .join('')
+        }),
+      )
       drawn = line(words, inner) + reels.join('')
     } else {
       // Another length, or other words: the whole line rolls over.
       const far = round(words.size * 0.8 * (isUp ? 1 : -1))
       drawn =
-        line({ ...was, x: words.x, y: words.y }, clean(was.text), `opacity:0;transform:translateY(${-far}px);${from('opacity:1;transform:none', ROLL_MS, 'r')}`) +
-        line(words, clean(words.text), from(`opacity:0;transform:translateY(${far}px)`, ROLL_MS, 'r'))
+        line({ ...was, x: words.x, y: words.y }, written(was), `opacity:0;transform:translateY(${-far}px);${from('opacity:1;transform:none', ROLL_MS, 'r')}`) +
+        line(words, written(words), from(`opacity:0;transform:translateY(${far}px)`, ROLL_MS, 'r'))
     }
 
     return slide === '' ? drawn : `<g style="${slide}">${drawn}</g>`

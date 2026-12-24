@@ -5,7 +5,8 @@ import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, P
 import { worth } from './costs'
 import { HUES, hueOf, zone } from './palette'
 import { draw, type Drawing, EASE_MS, type Scene } from './scene'
-import { langOf, TEXT } from './text'
+import { bare } from './kana'
+import { langOf, SAID, TEXT } from './text'
 import { callNote, clock, helperState, limitName, limitReset, moment, splitPath, tokens, toolName } from './words'
 import type { Activity, ChangedFile, Helper, Pages } from '../types'
 
@@ -203,7 +204,7 @@ export const register: Register = on => {
       await update($, lang, () => kept)
     }
 
-    await $.command.register({ name: 'oyama', description: TEXT[await read($, lang)].command, argumentHint: '[en | ja]' })
+    await $.command.register({ name: 'oyama', description: SAID[await read($, lang)].command, argumentHint: '[en | ja]' })
     await measure($)
     await followHelpers($)
     void $.ui.open(PANE)
@@ -220,7 +221,7 @@ export const register: Register = on => {
     }
 
     await measure($)
-    const t = TEXT[await read($, lang)]
+    const t = SAID[await read($, lang)]
     const { isPlaced } = await $.ui.open(PANE)
 
     return { text: isPlaced ? t.opened : t.nowhere }
@@ -343,7 +344,7 @@ export const register: Register = on => {
     const turned = await read($, pages)
     const picked = await read($, side)
     const tongue = await read($, lang)
-    const t = TEXT[tongue]
+    const t = SAID[tongue]
     const running = met.filter(helper => !isPast(helper))
     const past = met.filter(isPast)
     const counts = { running: running.length, past: past.length }
@@ -411,8 +412,8 @@ export const register: Register = on => {
       // A picture for each list, so that its buttons go with it.
       const scenes = ({ sizes, from, agents, shown }: ReturnType<typeof lists>, isAlone = false) => [
         stack([...figures, activityCard(calls, { from: from.calls, size: sizes.calls, isDrawn }, width, tongue)], width, tongue),
-        stack([helpersCard(agents, counts, { from: from.helpers, size: sizes.helpers, isDrawn }, width, tongue, isAlone ? `${t.files} ${all.files}` : undefined)], width, tongue),
-        stack([filesCard(shown, changed.length, { from: from.files, size: sizes.files, isDrawn }, width, tongue, isAlone ? `${t.helpers} ${all.helpers}` : undefined)], width, tongue),
+        stack([helpersCard(agents, counts, { from: from.helpers, size: sizes.helpers, isDrawn }, width, tongue, isAlone ? `${TEXT[tongue].files} ${all.files}` : undefined)], width, tongue),
+        stack([filesCard(shown, changed.length, { from: from.files, size: sizes.files, isDrawn }, width, tongue, isAlone ? `${TEXT[tongue].helpers} ${all.helpers}` : undefined)], width, tongue),
       ] as const
       const [first, second, third] = scenes(lists(LEAST)).map(({ height }) => height) as [number, number, number]
       // A phone scrolls the whole screen, so only the desktop's pane has a height to keep to.
@@ -544,7 +545,7 @@ export const register: Register = on => {
         <Text dimColor>
           {helper.type}
           {t.comma}
-          {helperState(helper, tongue)}
+          {bare(helperState(helper, tongue))}
         </Text>
       </Text>
     )
@@ -569,9 +570,9 @@ export const register: Register = on => {
         {seen !== null && (
           <Box flexDirection="column">
             {heading(t.session, HUES.pink)}
-            {fact(t.started, moment(seen.startedAt, now, tongue))}
+            {fact(t.started, bare(moment(seen.startedAt, now, tongue)))}
             {seen.usd !== undefined && fact(`${t.cost}${t.comma}${t.estimate.toLowerCase()}`, `US$${seen.usd.toFixed(2)}`)}
-            {seen.usd !== undefined && <Text dimColor>{[t.enoughFor, worth(seen.usd, seen.startedAt, tongue)].join(tongue === 'ja' ? '' : ' ')}</Text>}
+            {seen.usd !== undefined && <Text dimColor>{bare([t.enoughFor, worth(seen.usd, seen.startedAt, tongue)].join(tongue === 'ja' ? '' : ' '))}</Text>}
           </Box>
         )}
         {seen !== null && seen.limits.length > 0 && (
@@ -579,9 +580,9 @@ export const register: Register = on => {
             {heading(t.limits, HUES.mint)}
             {seen.limits.map(limit => (
               <Box flexDirection="column">
-                {fact(limitName(limit.kind, tongue), `${Math.round(limit.percent)}%`)}
+                {fact(bare(limitName(limit.kind, tongue)), `${Math.round(limit.percent)}%`)}
                 {scale(limit.percent)}
-                <Text dimColor>{[limit.percent >= NEARLY_FULL && t.nearlyUsed, limitReset(limit, now, tongue)].filter(Boolean).join(t.stop)}</Text>
+                <Text dimColor>{bare([limit.percent >= NEARLY_FULL && t.nearlyUsed, limitReset(limit, now, tongue)].filter(Boolean).join(t.stop))}</Text>
               </Box>
             ))}
           </Box>

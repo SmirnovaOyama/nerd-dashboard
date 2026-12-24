@@ -39,7 +39,7 @@ In the desktop app, click **+** next to the prompt box, then **Plugins**, then *
 
 The dashboard opens when a session starts. If you close it, type `/oyama` to bring it back.
 
-It speaks English and Japanese: `/oyama ja` switches to Japanese and `/oyama en` back to English, and it remembers which for your next sessions.
+It speaks English and Japanese: `/oyama ja` switches to Japanese, with the reading of each word in small hiragana over it, and `/oyama en` back to English, and it remembers which for your next sessions.
 
 The desktop and mobile apps draw the cards. The terminal and VS Code show the same figures as text.
 
@@ -71,6 +71,7 @@ claude plugin test nerd-dashboard
 | `hooks/icons.ts` | The icons, and which file types get which |
 | `hooks/words.ts` | Times, names and numbers |
 | `hooks/text.ts` | Every word it says, in English and Japanese |
+| `hooks/kana.ts` | The readings over Japanese words |
 | `hooks/costs.ts` | What a cost would have bought |
 
 The colours, icons and motion come from the Oyama Journal design system.

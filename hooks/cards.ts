@@ -7,7 +7,8 @@ import { worth } from './costs'
 import { fileKind, FILES, ICONS } from './icons'
 import { type Hue, HUES, hueOf, shades, zone } from './palette'
 import { group, type Mark, measure, plain, say, type Scene, shape } from './scene'
-import { type Lang, TEXT } from './text'
+import { bare, hasReading } from './kana'
+import { type Lang, SAID, TEXT } from './text'
 import { clock, dayOf, helperState, limitName, limitReset, splitPath, tokens } from './words'
 
 /* A place on a card that can be pressed. The picture draws the control, and the surface lays a
@@ -83,7 +84,7 @@ function turner(hue: Paper, { from, size, isDrawn }: Page, total: number, left: 
       key,
       `<g${isOn ? '' : ' opacity=".45"'}><circle class="${hue}-p" cx="${x + DOT / 2}" cy="${middle}" r="${DOT / 2}"/><svg class="${hue}-i" x="${x + 3}" y="${middle - 9}" width="18" height="18" viewBox="0 0 24 24" style="fill:none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${path}</svg></g>`,
     )
-  const spot = (key: 'newer' | 'older', x: number): Spot => ({ key, label: t[key], x: x - 2, y: middle - SPOT / 2, width: SPOT })
+  const spot = (key: 'newer' | 'older', x: number): Spot => ({ key, label: SAID[lang][key], x: x - 2, y: middle - SPOT / 2, width: SPOT })
 
   return {
     marks: [
@@ -120,12 +121,12 @@ function heading(name: keyof typeof ICONS, hue: Paper, title: string, page: Page
         : [
             shape('side', 'rect', { x: after, y: 11, width: long, height: DOT, rx: DOT / 2 }, `class="${hue}-p"`),
             isNamed
-              ? say('side-name', other, after + long / 2, 27.5, { as: `${hue}-i`, weight: 500, middle: true })
+              ? say('side-name', other, after + long / 2, hasReading(other) ? 31 : 27.5, { as: `${hue}-i`, weight: 500, middle: true })
               : group('side-icon', after + 9, 14, [icon(name === 'agent' ? 'pencil' : 'agent', hue, 0, 0, 18)]),
           ]),
       ...turn.marks,
     ],
-    spots: [...(other === undefined ? [] : [{ key: 'side', label: other, x: after, y: 23 - SPOT / 2, width: long } as const]), ...turn.spots],
+    spots: [...(other === undefined ? [] : [{ key: 'side', label: bare(other), x: after, y: 23 - SPOT / 2, width: long } as const]), ...turn.spots],
   }
 }
 
@@ -140,7 +141,7 @@ export function stack(cards: readonly Card[], width: number, lang: Lang = 'en'):
     return group(key, 0, at, marks, { width, height, rx: ROUND })
   })
 
-  return { width, height: Math.max(0, y - GAP), root: group('all', 0, 0, placed), alt: cards.map(card => card.alt).join('\n'), spots, lang }
+  return { width, height: Math.max(0, y - GAP), root: group('all', 0, 0, placed), alt: bare(cards.map(card => card.alt).join('\n')), spots, lang }
 }
 
 const PARTS: readonly Hue[] = ['sky', 'pink', 'gold', 'mint', 'rose', 'teal']
@@ -216,13 +217,14 @@ export function contextCard(usage: Usage, history: readonly number[], width: num
           }),
         ]
   const base = count < 2 ? 180 : foot + PAD
+  const extra = lang === 'ja' ? 5 : 0
   const advice = isFull
     ? [
         say('advice', t.nearlyFull[0], PAD, base + 6, { as: 'down', weight: 500 }),
-        say('advice-2', t.nearlyFull[1], PAD, base + 24, { as: 'down', weight: 500 }),
+        say('advice-2', t.nearlyFull[1], PAD, base + 24 + extra, { as: 'down', weight: 500 }),
       ]
     : []
-  const height = isFull ? base + 40 : base
+  const height = isFull ? base + 40 + extra : base
   const amount = usage.tokens === undefined ? '' : t.of(tokens(usage.tokens), tokens(usage.window))
 
   return {
@@ -250,7 +252,9 @@ export function tilesCard(usage: Usage, now: number, width: number, lang: Lang =
   const time = clock(usage.startedAt)
   const day = dayOf(usage.startedAt, now, lang)
   const cost = usage.usd === undefined ? undefined : `US$${usage.usd.toFixed(2)}`
-  const height = cost === undefined ? 108 : 124
+  // A line with readings over it stands lower.
+  const [down, extra] = lang === 'ja' ? [3, 9] : [0, 0]
+  const height = cost === undefined ? 108 : 124 + extra
   // The time needs little room, and what the cost would buy needs more.
   const start = Math.max(116, Math.round(width * 0.35))
   const long = width - start - 10
@@ -265,7 +269,7 @@ export function tilesCard(usage: Usage, now: number, width: number, lang: Lang =
       icon('clock', 'pink', PAD - 1, 13),
       say('started', t.started, PAD + 25, 28, { weight: 600, as: 'pink-i' }),
       say('time', time, PAD, 68, { size: 26, weight: 600 }),
-      say('day', day ?? t.today, PAD, 90, { as: 'pink-i' }),
+      say('day', day ?? t.today, PAD, 90 + down, { as: 'pink-i' }),
       ...(cost === undefined
         ? []
         : [
@@ -275,8 +279,8 @@ export function tilesCard(usage: Usage, now: number, width: number, lang: Lang =
               say('title', t.cost, PAD + 25, 28, { weight: 600, as: 'gold-i' }),
               say('note', t.estimate, long - PAD, 28, { as: 'gold-i', end: true }),
               say('usd', cost, PAD, 68, { size: measure(cost, 26, 600) > room ? 20 : 26, weight: 600 }),
-              say('enough', t.enoughFor, PAD, 90, { as: 'gold-i', room }),
-              say('buys', buys, PAD, 108, { weight: 500, room }),
+              say('enough', t.enoughFor, PAD, 90 + down, { as: 'gold-i', room }),
+              say('buys', buys, PAD, 108 + extra, { weight: 500, room }),
             ]),
           ]),
     ],
@@ -508,7 +512,7 @@ export function helpersCard(helpers: readonly Helper[], counts: { running: numbe
         group(`helper-${helper.id}`, PAD, index < running.length ? 44 + index * PITCH.helpers : from + (index - running.length) * PITCH.helpers, [
           ring(helper),
           say('task', helper.description, 42, 15, { size: 14, weight: 500, room }),
-          say('type', about, 42, 32, { as: helper.ending === 'failed' ? 'down' : 'm', room }),
+          say('type', about, 42, hasReading(about) ? 36 : 32, { as: helper.ending === 'failed' ? 'down' : 'm', room }),
         ]),
       ),
     ],
@@ -551,7 +555,7 @@ export function filesCard(files: readonly ChangedFile[], total: number, page: Pa
           plain('tag', `<rect class="sky-b" x="-6" y="-3" width="${end + 12}" height="43"/><rect class="${hue}-p" x="0" y="2" width="32" height="32" rx="10"/>`),
           plain('kind', `<svg class="${hue}-i" x="6" y="8" width="20" height="20" viewBox="0 0 24 24" style="fill:none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${FILES[kind]}</svg>`),
           say('name', name, 42, 15, { size: 14, weight: 500, room }),
-          say('folder', folder, 42, 32, { as: 'm', room }),
+          say('folder', folder, 42, hasReading(folder) ? 36 : 32, { as: 'm', room }),
           // One whose lines weren't counted, such as an image, is listed without figures.
           ...(changed === 0
             ? []

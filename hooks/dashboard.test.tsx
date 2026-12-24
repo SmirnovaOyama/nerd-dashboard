@@ -5,8 +5,10 @@ import type { On, RenderSurface } from 'claude-code'
 import { contextCard, limitsCard } from './cards'
 import { THINGS, worth } from './costs'
 import { fileKind } from './icons'
+import { bare, counted, readings } from './kana'
 import { HUES, hueOf, zone } from './palette'
-import { langOf, TEXT } from './text'
+import { measure } from './scene'
+import { langOf, SAID, TEXT } from './text'
 import { callNote, helperState, lasted, limitName, limitReset, splitPath, tokens, toolName } from './words'
 
 const DRAWN = ['desktop', 'mobile'] as const
@@ -623,7 +625,7 @@ test('/oyama ja puts every surface in Japanese, and the next session opens in it
 test('the languages say the same things', () => {
   expect(Object.keys(TEXT.ja)).toEqual(Object.keys(TEXT.en))
   expect(['ja', '日本語', 'EN', '', 'fr', undefined].map(langOf)).toEqual(['ja', 'ja', 'en', undefined, undefined, undefined])
-  expect(helperState({ id: 'a', nth: 0, description: '', type: '', startedAt: NOW, endedAt: NOW + 5_400_000, ending: 'stopped' }, 'ja')).toBe('13:30に停止、所要1時間30分')
+  expect(bare(helperState({ id: 'a', nth: 0, description: '', type: '', startedAt: NOW, endedAt: NOW + 5_400_000, ending: 'stopped' }, 'ja'))).toBe('13:30に停止、所要1時間30分')
 })
 
 test('a limit is read on a ruler, whose reading never leaves it', () => {
@@ -656,4 +658,54 @@ test('a call that failed has a slash through its dot', async ($, on) => {
   await bash($, 'false')
   // Once among the dots, and once in the list under them.
   expect((await said($, 'mobile')).sources.join('').match(slash)?.length).toBe(2)
+})
+
+test('every character has its reading over it, on the cards and nowhere else', async ($, on) => {
+  const all: string[] = THINGS.flatMap((_, seed) => [1, 3, 50, 900].map(usd => worth(usd, seed * 1000, 'ja')))
+  const strings = (value: unknown): string[] =>
+    typeof value === 'string' ? [value] : typeof value === 'function' ? [] : Object.values(value as object).flatMap(strings)
+  // What is only read out or said in the chat has none.
+  const { noCallsAlt, noHelpersAlt, noFilesAlt, command, opened, nowhere, ...drawn } = TEXT.ja
+  all.push(...strings(drawn), TEXT.ja.calls(3), TEXT.ja.running(2), TEXT.ja.hours(1, 30), TEXT.ja.seconds(4), TEXT.ja.peak(9), TEXT.ja.day(new Date(NOW)), TEXT.ja.endedAt(TEXT.ja.ended.failed, '12:00', TEXT.ja.minutes(4)))
+
+  for (const text of all) {
+    const { text: plain, over } = readings(text)
+    const left = [...plain].filter((letter, index) => /[\u4e00-\u9fff]/.test(letter) && !over.some(({ from, to }) => index >= from && index < to))
+    expect(left.join(''), plain).toBe('')
+    expect(plain).not.toMatch(/[《》\ue000\ue001]/)
+    // A reading never runs into the next one.
+    over.forEach(({ from, to, kana }, index) => {
+      const middle = measure([...plain].slice(0, from).join(''), 13) + ((to - from) * 13) / 2
+      const next = over[index + 1]
+
+      if (next !== undefined) {
+        const after = measure([...plain].slice(0, next.from).join(''), 13) + ((next.to - next.from) * 13) / 2
+        expect(after - middle, plain).toBeGreaterThan(((kana.length + next.kana.length) * 7) / 2)
+      }
+    })
+    expect(over.every(({ kana }) => /^[ぁ-ん]+$/.test(kana)), plain).toBe(true)
+  }
+
+  expect(strings(SAID.ja).join('')).not.toMatch(/[《》\ue000\ue001]/)
+  expect(readings(TEXT.ja.running(2)).over).toEqual([{ from: 1, to: 2, kana: 'けん' }, { from: 3, to: 6, kana: 'じっこうちゅう' }])
+  expect([1, 2, 3, 4, 6, 8, 10, 13].map(count => readings(counted(count, '本《ほん》')).over[0]?.kana)).toEqual(['ぽん', 'ほん', 'ぼん', 'ほん', 'ぽん', 'ぽん', 'ぽん', 'ぼん'])
+  expect([1, 2, 3, 4, 5, 10].map(count => readings(counted(count, '分《ふん》')).over[0]?.kana)).toEqual(['ぷん', 'ふん', 'ぷん', 'ぷん', 'ふん', 'ぷん'])
+
+  engine(on)
+  await $.session.start(START)
+  await $.command.run({ command: 'oyama', args: 'ja' } as never)
+  // A name with the same brackets keeps them, and gets no reading.
+  await write($, '/a/報告《最終》.md')
+
+  for (const surface of ['desktop', 'mobile', ...WRITTEN] as const) {
+    const { alts, sources, texts } = await said($, surface)
+    expect(alts + texts + sources.join('')).not.toMatch(/[\ue000\ue001]/)
+    expect(alts + texts).toContain('報告《最終》.md')
+
+    if (sources.length > 0) {
+      expect(sources.join('')).toMatch(/最新<tspan[^>]*>さいしん</)
+      expect(sources.join('')).toContain('報告《最終》.md')
+      expect(alts).not.toContain('さいしん')
+    }
+  }
 })
