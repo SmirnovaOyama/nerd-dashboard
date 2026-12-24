@@ -47,6 +47,7 @@ declare module 'claude-code' {
       activity: Shaped<Activity>
       pages: Shaped<Pages>
       side: Shaped<'helpers' | 'files' | null>
+      lang: Shaped<'en' | 'ja'>
     }
   }
 }

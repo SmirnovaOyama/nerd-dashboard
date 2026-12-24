@@ -7,9 +7,9 @@ A colourful dashboard for your [Claude Code](https://claude.com/claude-code) ses
 ## What it shows
 
 - **Context:** how full the context is, up to the point where Claude Code compacts it, what fills it, and how it grew turn by turn
-- **Started and cost:** when the session began, and what it has cost so far (an estimate)
-- **Limits:** how much of each usage limit is gone, and when it resets
-- **Activity:** one dot for each tool call, in order, with a ring for a call that failed, then the latest calls with their times and what each was for
+- **Started and cost:** when the session began, and what it has cost so far (an estimate), with something else that money would have bought, such as 13 bananas or 3 seconds of a lawyer’s time
+- **Limits:** how much of each usage limit is gone, read on a fine ruler that breaks up from 90%, and when it resets
+- **Activity:** one dot for each tool call, in order, with a slash through a call that failed, then the latest calls with their times and what each was for
 - **Subagents:** which ones are running and since when, then the earlier ones: whether each finished, failed or was stopped, and after how long
 - **Files changed:** the lines added and removed in each file, newest first, with an icon for its type, including edits made by shell commands
 
@@ -39,6 +39,8 @@ In the desktop app, click **+** next to the prompt box, then **Plugins**, then *
 
 The dashboard opens when a session starts. If you close it, type `/oyama` to bring it back.
 
+It speaks English and Japanese: `/oyama ja` switches to Japanese, with the reading of each word in small hiragana over it, and `/oyama en` back to English, and it remembers which for your next sessions.
+
 The desktop and mobile apps draw the cards. The terminal and VS Code show the same figures as text.
 
 ## Good to know
@@ -47,7 +49,8 @@ The desktop and mobile apps draw the cards. The terminal and VS Code show the sa
 - **Files changed** covers Claude's Edit and Write tools, and shell commands when Claude Code reports what they changed, as it does in the desktop app. Edits made by a shell command that failed aren't counted.
 - A call to a connected (MCP) tool is noted by the tool's name only, never by what was sent to it.
 - The limits show up only when Claude Code has them for your account.
-- It makes no network requests, and its figures stay in the session.
+- The prices behind the cost comparisons are rough ones in US dollars, kept in `hooks/costs.ts`.
+- It makes no network requests, and its figures stay in the session. Only the language you choose is kept between sessions.
 
 ## Develop
 
@@ -67,6 +70,9 @@ claude plugin test nerd-dashboard
 | `hooks/palette.ts` | The colours |
 | `hooks/icons.ts` | The icons, and which file types get which |
 | `hooks/words.ts` | Times, names and numbers |
+| `hooks/text.ts` | Every word it says, in English and Japanese |
+| `hooks/kana.ts` | The readings over Japanese words |
+| `hooks/costs.ts` | What a cost would have bought |
 
 The colours, icons and motion come from the Oyama Journal design system.
 

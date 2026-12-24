@@ -2,10 +2,14 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { On, RenderSurface } from 'claude-code'
 
-import { contextCard } from './cards'
+import { contextCard, limitsCard } from './cards'
+import { THINGS, worth } from './costs'
 import { fileKind } from './icons'
+import { bare, counted, readings } from './kana'
 import { HUES, hueOf, zone } from './palette'
-import { callNote, lasted, limitName, limitReset, splitPath, tokens, toolName } from './words'
+import { measure } from './scene'
+import { langOf, SAID, TEXT } from './text'
+import { callNote, helperState, lasted, limitName, limitReset, splitPath, tokens, toolName } from './words'
 
 const DRAWN = ['desktop', 'mobile'] as const
 const WRITTEN = ['terminal', 'vscode'] as const
@@ -68,6 +72,7 @@ const SHELL: Record<string, object> = {
 // Each hook here stands for the engine beneath the mod.
 function engine(on: On, reading: () => object = () => READING, agents: () => never[] = () => []) {
   const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
   on('command.register', () => ({ value: { command: 'oyama' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -128,7 +133,7 @@ test('the figures are drawn, or written where nothing is drawn', async ($, on) =
     const { alts, sources } = await said($, surface)
     expect(sources.length).toBe(3)
     expect(alts).toContain('Context: 43% used, 86k of 200k tokens. Messages 41k, System tools 18k')
-    expect(alts).toContain('Started today, 11:00. Estimated cost US$1.24.')
+    expect(alts).toContain('Started today, 11:00. Estimated cost US$1.24. Enough for ')
     expect(alts).toContain('5-hour limit: 62% used. Resets 14:20')
     expect(alts).toContain('Weekly limit: 94% used. Nearly used up. Resets Sat 26 Dec, 09:00')
     expect(alts).toContain('Activity: no tools used yet')
@@ -341,7 +346,7 @@ test('a call is noted by what it was for, and a connected tool by its name alone
   expect(callNote('WebFetch', { url: 'https://example.com/a?key=1', prompt: 'p' })).toBe('example.com')
   expect(callNote('mcp__mail__send_message', { description: 'private', to: 'a@b.c' })).toBe('send message')
   expect(callNote('Poll', {})).toBe('')
-  expect([400, 59_000, 240_000, 3_600_000, 5_400_000].map(lasted)).toEqual(['1 s', '59 s', '4 min', '1 h', '1 h 30 min'])
+  expect([400, 59_000, 240_000, 3_600_000, 5_400_000].map(ms => lasted(ms))).toEqual(['1 s', '59 s', '4 min', '1 h', '1 h 30 min'])
 })
 
 test('a subagent that ended before the dashboard loaded is not listed', async ($, on) => {
@@ -453,9 +458,10 @@ test('the desktop pane fits its height, and subagents and files share a place wh
   expect(shared).toBeLessThan(14)
 })
 
-test('however narrow the pane, no control lies over another', async ($, on) => {
+for (const args of ['en', 'ja']) test(`however narrow the pane, no control lies over another: ${args}`, async ($, on) => {
   const clock = engine(on, undefined, () => Array.from({ length: 60 }, (_, nth) => agent(`${nth}`, 'running')))
   await $.session.start(START)
+  await $.command.run({ command: 'oyama', args } as never)
 
   for (let nth = 0; nth < 120; nth++) {
     await write($, `/a/${nth}.ts`)
@@ -558,4 +564,148 @@ test('the words and colours', () => {
   expect([10, 30, 60, 90].map(zone)).toEqual([HUES.mint, HUES.sky, HUES.gold, HUES.rose])
   expect(hueOf('Bash')).toBe('sky')
   expect(hueOf('Anything')).toBe(hueOf('Anything'))
+})
+
+test('a cost is told as something it would have bought', () => {
+  expect(worth(0.004, NOW, 'en')).toBe('absolutely nothing')
+
+  for (let usd = 0.01; usd < 20_000; usd *= 1.07) {
+    for (const lang of ['en', 'ja'] as const) {
+      const said = new Set(Array.from({ length: 60 }, (_, second) => worth(usd, second * 1000, lang)))
+      expect(said.size, `${usd}`).toBeGreaterThan(usd < 0.15 || usd > 1500 ? 0 : 1)
+      expect([...said].join(''), `${usd}`).not.toMatch(/undefined|NaN|[{}|]|^$/)
+      // Even where there is room for nothing, it says something.
+      expect(worth(usd, NOW, lang, () => false)).not.toBe('')
+    }
+  }
+
+  // Never more than the money would buy, and one of a thing is not in the plural.
+  expect(THINGS.map(({ usd, one }) => worth(usd, 0, 'en', text => text === one))).toEqual(THINGS.map(({ one }) => one))
+  // The same line while the cost is about the same, whenever it is drawn.
+  expect(worth(3.42, NOW, 'en')).toBe(worth(3.421, NOW, 'en'))
+})
+
+test('/oyama ja puts every surface in Japanese, and the next session opens in it', async ($, on) => {
+  const clock = engine(on, undefined, () => [agent('one', 'running')])
+  await $.session.start(START)
+  await bash($, 'false')
+  await write($, '/a/src/new.ts')
+  const ran = await $.command.run({ command: 'oyama', args: ' JA ' } as never)
+  expect(ran.text).toBe('ダッシュボードを開きました')
+
+  for (const again of [false, true]) {
+    if (again) {
+      await $.session.start(START)
+    }
+
+    await clock.advance(2000)
+    const { alts, sources } = await said($, 'desktop')
+    expect(alts).toContain('コンテキスト: 43%使用、86k / 200kトークン。メッセージ 41k、システムツール 18k')
+    expect(alts).toContain('今日 11:00に開始。費用は概算でUS$1.24。換算すると')
+    expect(alts).toContain('週間の上限: 94%使用。残りわずか。12/26(土) 09:00にリセット')
+    expect(alts).toContain('最新: Write、new.ts、12:00。Bash、false、失敗 12:00')
+    expect(alts).toContain('new.ts、新規、a/src: 2行追加、0行削除')
+    expect(sources.every(source => source.includes('lang="ja"'))).toBe(true)
+    expect(sources.join('')).not.toMatch(/>(Context|Started|Cost|Limits|Activity|Latest|Subagents|Files changed)/)
+
+    for (const surface of WRITTEN) {
+      const { texts } = await said($, surface)
+      expect(texts).toContain('変更ファイル')
+      expect(texts).not.toMatch(/Context|Started|Cost|Limits|Activity|Latest|Subagents|Files|running/)
+    }
+  }
+
+  // Any other word leaves the language alone.
+  await $.command.run({ command: 'oyama', args: 'please' } as never)
+  expect((await said($, 'desktop')).alts).toContain('コンテキスト')
+  await $.command.run({ command: 'oyama', args: 'en' } as never)
+  expect((await said($, 'desktop')).alts).toContain('Context: 43% used')
+})
+
+test('the languages say the same things', () => {
+  expect(Object.keys(TEXT.ja)).toEqual(Object.keys(TEXT.en))
+  expect(['ja', '日本語', 'EN', '', 'fr', undefined].map(langOf)).toEqual(['ja', 'ja', 'en', undefined, undefined, undefined])
+  expect(bare(helperState({ id: 'a', nth: 0, description: '', type: '', startedAt: NOW, endedAt: NOW + 5_400_000, ending: 'stopped' }, 'ja'))).toBe('13:30に停止、所要1時間30分')
+})
+
+test('a limit is read on a ruler, whose reading never leaves it', () => {
+  for (const width of [280, 370, 447, 560]) {
+    for (const percent of [-5, 0, 3, 50, 89, 90, 97, 100, 140]) {
+      for (const lang of ['en', 'ja'] as const) {
+        const { marks } = limitsCard({ startedAt: NOW, window: 1, parts: [], limits: [{ kind: 'five_hour', percent }] }, NOW, width, lang)
+        const limit = marks.find(mark => mark.key === 'limit-five_hour')
+        const own = limit?.kind === 'group' ? limit.marks : []
+        const reading = own.find(mark => mark.key === 'reading')
+        const used = own.find(mark => mark.key === 'used')
+        const x = reading?.kind === 'shape' ? Number(reading.at.x) : NaN
+        const left = used?.kind === 'words' ? used.x : NaN
+        expect(x).toBeGreaterThan(-2)
+        expect(x).toBeLessThan(width - 32)
+        expect(left).toBeGreaterThan(-1)
+        expect(left).toBeLessThan(width - 32 - 30)
+        expect(own.some(mark => mark.key === 'low')).toBe(percent >= 90)
+      }
+    }
+  }
+})
+
+test('a call that failed has a slash through its dot', async ($, on) => {
+  engine(on)
+  await $.session.start(START)
+  await bash($, 'ls')
+  const slash = /<circle r="[\d.]+"\/><path d="M-/g
+  expect((await said($, 'desktop')).sources.join('')).not.toMatch(slash)
+  await bash($, 'false')
+  // Once among the dots, and once in the list under them.
+  expect((await said($, 'mobile')).sources.join('').match(slash)?.length).toBe(2)
+})
+
+test('every character has its reading over it, on the cards and nowhere else', async ($, on) => {
+  const all: string[] = THINGS.flatMap((_, seed) => [1, 3, 50, 900].map(usd => worth(usd, seed * 1000, 'ja')))
+  const strings = (value: unknown): string[] =>
+    typeof value === 'string' ? [value] : typeof value === 'function' ? [] : Object.values(value as object).flatMap(strings)
+  // What is only read out or said in the chat has none.
+  const { noCallsAlt, noHelpersAlt, noFilesAlt, command, opened, nowhere, ...drawn } = TEXT.ja
+  all.push(...strings(drawn), TEXT.ja.calls(3), TEXT.ja.running(2), TEXT.ja.hours(1, 30), TEXT.ja.seconds(4), TEXT.ja.peak(9), TEXT.ja.day(new Date(NOW)), TEXT.ja.endedAt(TEXT.ja.ended.failed, '12:00', TEXT.ja.minutes(4)))
+
+  for (const text of all) {
+    const { text: plain, over } = readings(text)
+    const left = [...plain].filter((letter, index) => /[\u4e00-\u9fff]/.test(letter) && !over.some(({ from, to }) => index >= from && index < to))
+    expect(left.join(''), plain).toBe('')
+    expect(plain).not.toMatch(/[《》\ue000\ue001]/)
+    // A reading never runs into the next one.
+    over.forEach(({ from, to, kana }, index) => {
+      const middle = measure([...plain].slice(0, from).join(''), 13) + ((to - from) * 13) / 2
+      const next = over[index + 1]
+
+      if (next !== undefined) {
+        const after = measure([...plain].slice(0, next.from).join(''), 13) + ((next.to - next.from) * 13) / 2
+        expect(after - middle, plain).toBeGreaterThan(((kana.length + next.kana.length) * 7) / 2)
+      }
+    })
+    expect(over.every(({ kana }) => /^[ぁ-ん]+$/.test(kana)), plain).toBe(true)
+  }
+
+  expect(strings(SAID.ja).join('')).not.toMatch(/[《》\ue000\ue001]/)
+  expect(readings(TEXT.ja.running(2)).over).toEqual([{ from: 1, to: 2, kana: 'けん' }, { from: 3, to: 6, kana: 'じっこうちゅう' }])
+  expect([1, 2, 3, 4, 6, 8, 10, 13].map(count => readings(counted(count, '本《ほん》')).over[0]?.kana)).toEqual(['ぽん', 'ほん', 'ぼん', 'ほん', 'ぽん', 'ぽん', 'ぽん', 'ぼん'])
+  expect([1, 2, 3, 4, 5, 10].map(count => readings(counted(count, '分《ふん》')).over[0]?.kana)).toEqual(['ぷん', 'ふん', 'ぷん', 'ぷん', 'ふん', 'ぷん'])
+
+  engine(on)
+  await $.session.start(START)
+  await $.command.run({ command: 'oyama', args: 'ja' } as never)
+  // A name with the same brackets keeps them, and gets no reading.
+  await write($, '/a/報告《最終》.md')
+
+  for (const surface of ['desktop', 'mobile', ...WRITTEN] as const) {
+    const { alts, sources, texts } = await said($, surface)
+    expect(alts + texts + sources.join('')).not.toMatch(/[\ue000\ue001]/)
+    expect(alts + texts).toContain('報告《最終》.md')
+
+    if (sources.length > 0) {
+      expect(sources.join('')).toMatch(/最新<tspan[^>]*>さいしん</)
+      expect(sources.join('')).toContain('報告《最終》.md')
+      expect(alts).not.toContain('さいしん')
+    }
+  }
 })

@@ -2,8 +2,11 @@ import { atom, read, update } from 'claude-code'
 import type { AgentStatus, EngineInterface, Register, TurnCompleteReason } from 'claude-code'
 
 import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, PITCH, SPOT, type Spot, stack, tilesCard } from './cards'
+import { worth } from './costs'
 import { HUES, hueOf, zone } from './palette'
 import { draw, type Drawing, EASE_MS, type Scene } from './scene'
+import { bare } from './kana'
+import { langOf, SAID, TEXT } from './text'
 import { callNote, clock, helperState, limitName, limitReset, moment, splitPath, tokens, toolName } from './words'
 import type { Activity, ChangedFile, Helper, Pages } from '../types'
 
@@ -35,6 +38,8 @@ const FIRST: Pages = { calls: 0, helpers: 0, files: 0 }
 const pages = atom({ plugin: 'oyama-dashboard', key: 'pages' } as const, FIRST, { shape: 'pages-1' })
 // Which of the two is shown where there's room for one. Until someone picks, the one with news.
 const side = atom({ plugin: 'oyama-dashboard', key: 'side' } as const, null, { shape: 'side-1' })
+// Kept in the store too, so that every session after this one opens in the same language.
+const lang = atom({ plugin: 'oyama-dashboard', key: 'lang' } as const, 'en', { shape: 'lang-1' })
 
 /* What each picture on each surface shows. A change that comes while a picture is still moving waits
    for it to land, so nothing is ever cut off halfway; the timer then draws the newest. */
@@ -49,7 +54,7 @@ async function present($: EngineInterface, picture: string, scene: Scene, from: 
   const last = showing.get(picture)
   // While the pane itself is being resized, the picture keeps up with it instead of easing.
   const before = last?.scene.width === scene.width ? last : undefined
-  const isStill = from > 0 || (before !== undefined && before.from !== from)
+  const isStill = from > 0 || (before !== undefined && (before.from !== from || before.scene.lang !== scene.lang))
 
   if (before !== undefined && now < before.landsAt && !isStill) {
     return framed(before.drawing, before.scene)
@@ -193,7 +198,13 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
 
-    await $.command.register({ name: 'oyama', description: 'Show the session dashboard beside the chat' })
+    const kept = langOf(await $.store.get('lang').catch(() => undefined))
+
+    if (kept !== undefined) {
+      await update($, lang, () => kept)
+    }
+
+    await $.command.register({ name: 'oyama', description: SAID[await read($, lang)].command, argumentHint: '[en | ja]' })
     await measure($)
     await followHelpers($)
     void $.ui.open(PANE)
@@ -201,11 +212,19 @@ export const register: Register = on => {
     return started
   })
 
-  on('command.run', { command: 'oyama' }, async $ => {
+  on('command.run', { command: 'oyama' }, async ($, e) => {
+    const picked = langOf(e.args)
+
+    if (picked !== undefined) {
+      await update($, lang, () => picked)
+      await $.store.set('lang', picked)
+    }
+
     await measure($)
+    const t = SAID[await read($, lang)]
     const { isPlaced } = await $.ui.open(PANE)
 
-    return { text: isPlaced ? 'Dashboard opened' : 'There’s nowhere to show the dashboard here.' }
+    return { text: isPlaced ? t.opened : t.nowhere }
   })
 
   on('session.measure', async ($, e, next) => {
@@ -324,6 +343,8 @@ export const register: Register = on => {
     const calls = await read($, activity)
     const turned = await read($, pages)
     const picked = await read($, side)
+    const tongue = await read($, lang)
+    const t = SAID[tongue]
     const running = met.filter(helper => !isPast(helper))
     const past = met.filter(isPast)
     const counts = { running: running.length, past: past.length }
@@ -357,20 +378,20 @@ export const register: Register = on => {
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
             {start > 0 ? (
               <Button key={`${list}-newer`} plain onPress={turn(list, start - size)}>
-                Newer
+                {t.newer}
               </Button>
             ) : (
-              <Text dimColor>Newer</Text>
+              <Text dimColor>{t.newer}</Text>
             )}
             <Text dimColor>
-              {start + 1}–{Math.min(count, start + size)} of {count}
+              {t.range(start + 1, Math.min(count, start + size), count)}
             </Text>
             {start + size < count ? (
               <Button key={`${list}-older`} plain onPress={turn(list, start + size)}>
-                Older
+                {t.older}
               </Button>
             ) : (
-              <Text dimColor>Older</Text>
+              <Text dimColor>{t.older}</Text>
             )}
           </Box>
         )
@@ -382,17 +403,17 @@ export const register: Register = on => {
       // A column is the width of a "0". The surface scales a card down if this comes out too wide.
       const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.6)))
       const figures = [
-        ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns.map(count => (count / seen.window) * 100), width)]),
-        ...(seen === null ? [] : [tilesCard(seen, now, width)]),
-        ...(seen === null || seen.limits.length === 0 ? [] : [limitsCard(seen, now, width)]),
+        ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns.map(count => (count / seen.window) * 100), width, tongue)]),
+        ...(seen === null ? [] : [tilesCard(seen, now, width, tongue)]),
+        ...(seen === null || seen.limits.length === 0 ? [] : [limitsCard(seen, now, width, tongue)]),
       ]
       // The desktop app lays buttons over a picture. A phone would write their labels across it.
       const isDrawn = e.surface === 'desktop'
       // A picture for each list, so that its buttons go with it.
       const scenes = ({ sizes, from, agents, shown }: ReturnType<typeof lists>, isAlone = false) => [
-        stack([...figures, activityCard(calls, { from: from.calls, size: sizes.calls, isDrawn }, width)], width),
-        stack([helpersCard(agents, counts, { from: from.helpers, size: sizes.helpers, isDrawn }, width, isAlone ? `Files changed ${all.files}` : undefined)], width),
-        stack([filesCard(shown, changed.length, { from: from.files, size: sizes.files, isDrawn }, width, isAlone ? `Subagents ${all.helpers}` : undefined)], width),
+        stack([...figures, activityCard(calls, { from: from.calls, size: sizes.calls, isDrawn }, width, tongue)], width, tongue),
+        stack([helpersCard(agents, counts, { from: from.helpers, size: sizes.helpers, isDrawn }, width, tongue, isAlone ? `${TEXT[tongue].files} ${all.files}` : undefined)], width, tongue),
+        stack([filesCard(shown, changed.length, { from: from.files, size: sizes.files, isDrawn }, width, tongue, isAlone ? `${TEXT[tongue].helpers} ${all.helpers}` : undefined)], width, tongue),
       ] as const
       const [first, second, third] = scenes(lists(LEAST)).map(({ height }) => height) as [number, number, number]
       // A phone scrolls the whole screen, so only the desktop's pane has a height to keep to.
@@ -491,15 +512,45 @@ export const register: Register = on => {
       )
     }
 
+    /* The ruler as characters: a tick to a column in the colour of its zone, and a thick one where
+       the reading is. */
+    const scale = (percent: number) => {
+      const here = Math.round((Math.min(100, Math.max(0, percent)) / 100) * (columns - 1))
+      const colors = Array.from({ length: columns }, (_, index) => zone((index / (columns - 1)) * 100))
+
+      return (
+        <Box mono>
+          <Text wrap="clip">
+            {[...new Set(colors)].map(color => {
+              const ticks = colors.flatMap((own, index) => (own === color ? [index] : []))
+
+              return (
+                <Text>
+                  <Text color={color}>{'╷'.repeat(ticks.filter(index => index < here).length)}</Text>
+                  {ticks.includes(here) && <Text color={zone(percent)}>┃</Text>}
+                  <Text dimColor color={color}>
+                    {'╷'.repeat(ticks.filter(index => index > here).length)}
+                  </Text>
+                </Text>
+              )
+            })}
+          </Text>
+        </Box>
+      )
+    }
+
     const agentLine = (helper: Helper) => (
       <Text wrap="truncate-end">
         {helper.description}{' '}
         <Text dimColor>
-          {helper.type}, {helperState(helper)}
+          {helper.type}
+          {t.comma}
+          {bare(helperState(helper, tongue))}
         </Text>
       </Text>
     )
 
+    const named = (tool: string) => (tool === 'Connector' ? t.connector : tool)
     const page = lists(MOST)
     const awake = page.agents.filter(helper => !isPast(helper))
     const asleep = page.agents.filter(isPast)
@@ -508,64 +559,65 @@ export const register: Register = on => {
       <Box flexDirection="column" gap={1} paddingX={1}>
         {seen !== null && seen.percent !== undefined && (
           <Box flexDirection="column">
-            {heading('Context', HUES.sky)}
-            {fact(seen.tokens === undefined ? 'Used' : `${tokens(seen.tokens)} of ${tokens(seen.window)}`, `${seen.percent}%`)}
+            {heading(t.context, HUES.sky)}
+            {fact(seen.tokens === undefined ? t.used : t.of(tokens(seen.tokens), tokens(seen.window)), `${seen.percent}%`)}
             {bar(seen.percent)}
             {seen.percent >= NEARLY_FULL && (
-              <Text color="error">Nearly full. Run /compact to make room, or start a new session.</Text>
+              <Text color="error">{t.nearlyFull.join(tongue === 'ja' ? '' : ' ')}</Text>
             )}
           </Box>
         )}
         {seen !== null && (
           <Box flexDirection="column">
-            {heading('Session', HUES.pink)}
-            {fact('Started', moment(seen.startedAt, now))}
-            {seen.usd !== undefined && fact('Cost, an estimate', `US$${seen.usd.toFixed(2)}`)}
+            {heading(t.session, HUES.pink)}
+            {fact(t.started, bare(moment(seen.startedAt, now, tongue)))}
+            {seen.usd !== undefined && fact(`${t.cost}${t.comma}${t.estimate.toLowerCase()}`, `US$${seen.usd.toFixed(2)}`)}
+            {seen.usd !== undefined && <Text dimColor>{bare([t.enoughFor, worth(seen.usd, seen.startedAt, tongue)].join(tongue === 'ja' ? '' : ' '))}</Text>}
           </Box>
         )}
         {seen !== null && seen.limits.length > 0 && (
           <Box flexDirection="column">
-            {heading('Limits', HUES.mint)}
+            {heading(t.limits, HUES.mint)}
             {seen.limits.map(limit => (
               <Box flexDirection="column">
-                {fact(limitName(limit.kind), `${Math.round(limit.percent)}%`)}
-                {bar(limit.percent)}
-                <Text dimColor>{limitReset(limit, now) ?? ''}</Text>
+                {fact(bare(limitName(limit.kind, tongue)), `${Math.round(limit.percent)}%`)}
+                {scale(limit.percent)}
+                <Text dimColor>{bare([limit.percent >= NEARLY_FULL && t.nearlyUsed, limitReset(limit, now, tongue)].filter(Boolean).join(t.stop))}</Text>
               </Box>
             ))}
           </Box>
         )}
         <Box flexDirection="column">
-          {heading('Activity', HUES.gold)}
-          {Object.keys(calls.counts).length === 0 && <Text dimColor>No tools used yet</Text>}
+          {heading(t.activity, HUES.gold)}
+          {Object.keys(calls.counts).length === 0 && <Text dimColor>{t.noCalls}</Text>}
           {Object.entries(calls.counts)
             .sort((a, b) => b[1] - a[1])
             .slice(0, 8)
             .map(([tool, count]) => (
               <Text>
-                <Text color={HUES[hueOf(tool)]}>●</Text> {tool} <Text dimColor>{count}</Text>
+                <Text color={HUES[hueOf(tool)]}>●</Text> {named(tool)} <Text dimColor>{count}</Text>
               </Text>
             ))}
-          {page.latest.length > 0 && <Text weight="semibold">{page.from.calls > 0 ? 'Earlier' : 'Latest'}</Text>}
+          {page.latest.length > 0 && <Text weight="semibold">{page.from.calls > 0 ? t.earlier : t.latest}</Text>}
           {page.latest.map(call => (
             <Text wrap="truncate-end">
-              <Text dimColor>{clock(call.at)}</Text> {call.isError && <Text color="error">Failed </Text>}
-              {call.tool} <Text dimColor>{call.note}</Text>
+              <Text dimColor>{clock(call.at)}</Text> {call.isError && <Text color="error">{t.failed} </Text>}
+              {named(call.tool)} <Text dimColor>{call.note}</Text>
             </Text>
           ))}
           {pager('calls', page)}
         </Box>
         <Box flexDirection="column">
-          {heading('Subagents', HUES.pink, running.length)}
-          {running.length === 0 && <Text dimColor>None running</Text>}
+          {heading(t.helpers, HUES.pink, running.length)}
+          {running.length === 0 && <Text dimColor>{t.noneRunning}</Text>}
           {awake.map(agentLine)}
-          {asleep.length > 0 && <Text weight="semibold">Earlier</Text>}
+          {asleep.length > 0 && <Text weight="semibold">{t.earlier}</Text>}
           {asleep.map(agentLine)}
           {pager('helpers', page)}
         </Box>
         <Box flexDirection="column">
-          {heading('Files changed', HUES.sky, changed.length)}
-          {changed.length === 0 && <Text dimColor>No files changed yet</Text>}
+          {heading(t.files, HUES.sky, changed.length)}
+          {changed.length === 0 && <Text dimColor>{t.noFiles}</Text>}
           {page.shown.map(file => (
             <Text wrap="truncate-end">
               {splitPath(file.path).name} <Text color="success">+{file.added}</Text> <Text color="error">−{file.removed}</Text>
