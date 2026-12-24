@@ -97,10 +97,13 @@ function engine(on: On, reading: () => object = () => READING, agents: () => nev
 
 type Kit = Parameters<TestBody>[0]
 
+// The clear pictures that buttons are made of say nothing.
+const isCard = ({ props }: { props?: Record<string, unknown> }) => props?.alt !== ''
+
 // Everything a surface says, in one string: the words of its texts, or what its drawings say.
 async function said($: Kit, surface: RenderSurface) {
   const ui = await $.ui.mount({ ...PANE, surface })
-  const drawings = await ui.findAll({ type: 'Svg' })
+  const drawings = (await ui.findAll({ type: 'Svg' })).filter(isCard)
   const texts = await ui.findAll({ type: 'Text' })
   await ui.unmount()
 
@@ -389,7 +392,7 @@ test('a picture says how tall it is, and turning a page never changes that', asy
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await clock.advance(2000)
-  const pictures = async () => (await ui.findAll({ type: 'Svg' })).map(({ props }) => ({ source: String(props?.source), height: Number(props?.height) }))
+  const pictures = async () => (await ui.findAll({ type: 'Svg' })).filter(isCard).map(({ props }) => ({ source: String(props?.source), height: Number(props?.height) }))
   const first = await pictures()
   expect(first.length).toBe(3)
 
@@ -430,11 +433,10 @@ test('the desktop pane fits its height, and subagents and files share a place wh
     await clock.advance(2000)
 
     for (const side of ['helpers', 'files']) {
-      const heights = (await ui.findAll({ type: 'Svg' })).map(({ props }) => Number(props?.height))
+      const heights = (await ui.findAll({ type: 'Svg' })).filter(isCard).map(({ props }) => Number(props?.height))
       const isShared = (await ui.find({ key: 'side' })) !== undefined
       expect(heights.length).toBe(isShared ? 2 : 3)
-      // Each picture has a row of buttons under it, and everything is a little apart.
-      expect(heights.reduce((sum, height) => sum + height + 20, 0) + (heights.length * 2 - 1) * 5, `${bodyRows}`).toBeLessThanOrEqual(bodyRows * 20)
+      expect(heights.reduce((sum, height) => sum + height, 0) + (heights.length - 1) * 6, `${bodyRows}`).toBeLessThanOrEqual(bodyRows * 20)
 
       if (isShared) {
         shared++
@@ -449,6 +451,39 @@ test('the desktop pane fits its height, and subagents and files share a place wh
 
   expect(shared).toBeGreaterThan(0)
   expect(shared).toBeLessThan(14)
+})
+
+test('however narrow the pane, no control lies over another', async ($, on) => {
+  const clock = engine(on, undefined, () => Array.from({ length: 60 }, (_, nth) => agent(`${nth}`, 'running')))
+  await $.session.start(START)
+
+  for (let nth = 0; nth < 120; nth++) {
+    await write($, `/a/${nth}.ts`)
+  }
+
+  for (const bodyColumns of [10, 24, 34, 38, 42, 46, 52, 70]) {
+    for (const bodyRows of [30, 200]) {
+      const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } } })
+
+      for (const list of ['calls', 'files', 'helpers']) {
+        if (bodyRows === 30 && list === 'helpers') {
+          await ui.press({ key: 'side' })
+        }
+
+        await clock.advance(2000)
+        // A space is as wide as it says, so one that would have to go back is refused, and nothing is drawn.
+        await ui.press({ key: `${list}-older` })
+        expect(await ui.find({ key: `${list}-newer` }), `${bodyColumns} ${list}`).toBeDefined()
+        await ui.press({ key: `${list}-newer` })
+
+        if (bodyRows === 30 && list === 'calls' && (await ui.find({ key: 'files-older' })) === undefined) {
+          await ui.press({ key: 'side' })
+        }
+      }
+
+      await ui.unmount()
+    }
+  }
 })
 
 test('resizing the pane itself is not animated', async ($, on) => {
@@ -475,7 +510,7 @@ test('however much there is, each picture holds it', async ($, on) => {
 
   await clock.advance(2000)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const long = async () => Math.max(...(await ui.findAll({ type: 'Svg' })).map(({ props }) => String(props?.source).length))
+  const long = async () => Math.max(...(await ui.findAll({ type: 'Svg' })).filter(isCard).map(({ props }) => String(props?.source).length))
 
   for (const way of ['older', 'newer']) {
     for (const list of ['calls', 'helpers', 'files']) {

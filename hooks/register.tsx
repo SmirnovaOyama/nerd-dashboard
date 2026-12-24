@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentStatus, EngineInterface, Register, TurnCompleteReason } from 'claude-code'
 
-import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, PITCH, stack, tilesCard } from './cards'
+import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, PITCH, SPOT, type Spot, stack, tilesCard } from './cards'
 import { HUES, hueOf, zone } from './palette'
 import { draw, type Drawing, EASE_MS, type Scene } from './scene'
 import { callNote, clock, helperState, limitName, limitReset, moment, splitPath, tokens, toolName } from './words'
@@ -20,7 +20,7 @@ const LEAST: Pages = { calls: 2, helpers: 2, files: 2 }
 const LISTS = ['calls', 'files', 'helpers'] as const
 // In points, as the desktop app lays them out: a row of the pane, and the space between two things in it.
 const ROW = 20
-const SPACE = 5
+const SPACE = 6
 const KEPT = 100 // subagents that have ended
 const LANDED_MS = EASE_MS + 60
 const NEARLY_FULL = 90
@@ -345,40 +345,32 @@ export const register: Register = on => {
       }
     }
 
-    // The row stays when a list is at either end, so that what's under it never moves.
-    const pager = (list: keyof Pages, { sizes, from }: ReturnType<typeof lists>, isAlone = false) => {
+    const turn = (list: keyof Pages, to: number) => () => update($, pages, was => ({ ...was, [list]: Math.max(0, to) }))
+
+    // A row of buttons under a list, where the list can't hold them. It stays when a list is at
+    // either end, so that what's under it never moves.
+    const pager = (list: keyof Pages, { sizes, from }: ReturnType<typeof lists>) => {
       const [start, size, count] = [from[list], sizes[list], all[list]]
-      const turn = (to: number) => () => update($, pages, was => ({ ...was, [list]: to }))
-      const other = list === 'files' ? 'helpers' : 'files'
 
       return (
-        (count > size || isAlone) && (
+        count > size && (
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-            {count > size &&
-              (start > 0 ? (
-                <Button key={`${list}-newer`} plain onPress={turn(Math.max(0, start - size))}>
-                  Newer
-                </Button>
-              ) : (
-                <Text dimColor>Newer</Text>
-              ))}
-            {count > size && (
-              <Text dimColor>
-                {start + 1}–{Math.min(count, start + size)} of {count}
-              </Text>
-            )}
-            {count > size &&
-              (start + size < count ? (
-                <Button key={`${list}-older`} plain onPress={turn(start + size)}>
-                  Older
-                </Button>
-              ) : (
-                <Text dimColor>Older</Text>
-              ))}
-            {isAlone && (
-              <Button key="side" plain onPress={() => update($, side, () => other)}>
-                {other === 'files' ? `Files changed ${all.files}` : `Subagents ${all.helpers}`}
+            {start > 0 ? (
+              <Button key={`${list}-newer`} plain onPress={turn(list, start - size)}>
+                Newer
               </Button>
+            ) : (
+              <Text dimColor>Newer</Text>
+            )}
+            <Text dimColor>
+              {start + 1}–{Math.min(count, start + size)} of {count}
+            </Text>
+            {start + size < count ? (
+              <Button key={`${list}-older`} plain onPress={turn(list, start + size)}>
+                Older
+              </Button>
+            ) : (
+              <Text dimColor>Older</Text>
             )}
           </Box>
         )
@@ -388,40 +380,86 @@ export const register: Register = on => {
     if (e.surface === 'desktop' || e.surface === 'mobile') {
       const { Svg } = $.ui.resolve(e)
       // A column is the width of a "0". The surface scales a card down if this comes out too wide.
-      const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.2)))
+      const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.6)))
       const figures = [
         ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns.map(count => (count / seen.window) * 100), width)]),
         ...(seen === null ? [] : [tilesCard(seen, now, width)]),
         ...(seen === null || seen.limits.length === 0 ? [] : [limitsCard(seen, now, width)]),
       ]
-      // A picture for each list, so that its buttons are right under it.
-      const scenes = ({ sizes, from, agents, shown }: ReturnType<typeof lists>) => [
-        stack([...figures, activityCard(calls, from.calls, sizes.calls, width)], width),
-        stack([helpersCard(agents, counts, sizes.helpers, width)], width),
-        stack([filesCard(shown, changed.length, sizes.files, width)], width),
+      // The desktop app lays buttons over a picture. A phone would write their labels across it.
+      const isDrawn = e.surface === 'desktop'
+      // A picture for each list, so that its buttons go with it.
+      const scenes = ({ sizes, from, agents, shown }: ReturnType<typeof lists>, isAlone = false) => [
+        stack([...figures, activityCard(calls, { from: from.calls, size: sizes.calls, isDrawn }, width)], width),
+        stack([helpersCard(agents, counts, { from: from.helpers, size: sizes.helpers, isDrawn }, width, isAlone ? `Files changed ${all.files}` : undefined)], width),
+        stack([filesCard(shown, changed.length, { from: from.files, size: sizes.files, isDrawn }, width, isAlone ? `Subagents ${all.helpers}` : undefined)], width),
       ] as const
       const [first, second, third] = scenes(lists(LEAST)).map(({ height }) => height) as [number, number, number]
-      const under = (list: keyof Pages) => (all[list] > LEAST[list] ? ROW + SPACE : 0)
       // A phone scrolls the whole screen, so only the desktop's pane has a height to keep to.
-      const room = e.surface === 'desktop' ? e.props.scroll.bodyRows * ROW : Infinity
-      const both = room - (first + under('calls') + SPACE + second + under('helpers') + SPACE + third + under('files'))
+      const room = (isDrawn ? e.props.scroll.bodyRows * ROW : Infinity) - first - SPACE
+      const both = room - second - SPACE - third
       const isAlone = both < 0
-      const alone = room - (first + under('calls') + SPACE + Math.max(second, third) + SPACE + ROW)
+      const alone = room - Math.max(second, third)
       const page = lists(isAlone ? fit(alone, [['calls'], ['files', 'helpers']], all) : fit(both, [['calls'], ['files'], ['helpers']], all))
       const only = isAlone ? (picked ?? (running.length > 0 ? 'helpers' : 'files')) : undefined
-      const [figure, agent, file] = scenes(page)
+      const [figure, agent, file] = scenes(page, isAlone)
       const top = await present($, `${e.surface}-figures`, figure, page.from.calls)
       const middle = only !== 'files' && (await present($, `${e.surface}-helpers`, agent, page.from.helpers))
       const bottom = only !== 'helpers' && (await present($, `${e.surface}-files`, file, page.from.files))
 
+      if (!isDrawn) {
+        return (
+          <Box flexDirection="column" gap={0.5}>
+            <Svg {...top} />
+            {pager('calls', page)}
+            {middle && <Svg {...middle} />}
+            {pager('helpers', page)}
+            {bottom && <Svg {...bottom} />}
+            {pager('files', page)}
+          </Box>
+        )
+      }
+
+      // Nothing to see, but as wide as it says to the point, which a Box in cells isn't.
+      const clear = (long: number, high = SPOT) => (
+        <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" width="${long}" height="${high}"/>`} alt="" width={long} height={high} />
+      )
+      // The spots of a picture are all on one line.
+      const pressable = (list: keyof Pages, picture: typeof top, spots: readonly Spot[]) => (
+        <Box alignSelf="flex-start">
+          <Svg {...picture} />
+          {spots.length > 0 && (
+            <Box position="absolute" left={0} top={0} flexDirection="column">
+              {clear(1, spots[0]?.y ?? 0)}
+              <Box flexDirection="row">
+                {spots.flatMap(({ key, label, x, width: long }, index) => {
+                  const before = spots[index - 1]
+                  const gap = x - (before === undefined ? 0 : before.x + before.width)
+                  const step = key === 'newer' ? -page.sizes[list] : page.sizes[list]
+
+                  return [
+                    clear(gap),
+                    <Button
+                      key={key === 'side' ? 'side' : `${list}-${key}`}
+                      plain
+                      label={label}
+                      onPress={key === 'side' ? () => update($, side, () => (list === 'files' ? 'helpers' : 'files')) : turn(list, page.from[list] + step)}
+                    >
+                      {clear(long)}
+                    </Button>,
+                  ]
+                })}
+              </Box>
+            </Box>
+          )}
+        </Box>
+      )
+
       return (
-        <Box flexDirection="column" gap={0.5}>
-          <Svg {...top} />
-          {pager('calls', page)}
-          {middle && <Svg {...middle} />}
-          {middle && pager('helpers', page, isAlone)}
-          {bottom && <Svg {...bottom} />}
-          {bottom && pager('files', page, isAlone)}
+        <Box flexDirection="column" gap={0.6}>
+          {pressable('calls', top, figure.spots)}
+          {middle && pressable('helpers', middle, agent.spots)}
+          {bottom && pressable('files', bottom, file.spots)}
         </Box>
       )
     }
