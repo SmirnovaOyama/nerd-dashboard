@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentStatus, EngineInterface, Register, TurnCompleteReason } from 'claude-code'
 
-import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, stack, tilesCard } from './cards'
+import { activityCard, contextCard, filesCard, helpersCard, limitsCard, PAINT, PITCH, SPOT, type Spot, stack, tilesCard } from './cards'
 import { HUES, hueOf, zone } from './palette'
 import { draw, type Drawing, EASE_MS, type Scene } from './scene'
 import { callNote, clock, helperState, limitName, limitReset, moment, splitPath, tokens, toolName } from './words'
-import type { Activity, ChangedFile, Helper, Open } from '../types'
+import type { Activity, ChangedFile, Helper, Pages } from '../types'
 
 /* A session dashboard in the Oyama Journal design system's colours and icons: flat,
    matt paper cards, with no gradient, glow, gloss or glass. The pixel cat and
@@ -13,10 +13,14 @@ import type { Activity, ChangedFile, Helper, Open } from '../types'
    colour or a primary button, which are both that hue. */
 
 const PANE = { id: 'oyama-dashboard', title: 'Session' }
-// How many each list shows, closed and open. A drawing may hold 131,072 characters, and a
-// file on the move takes about 1,500.
-const SHOWN = { calls: 5, helpers: 3, files: 6 }
-const MOST = { calls: 40, helpers: 40, files: 60 }
+/* How many rows a page of each list holds: `MOST`, or fewer, down to `LEAST`, where the pane is
+   too short for the whole dashboard. Turning a page never makes it taller. */
+const MOST: Pages = { calls: 5, helpers: 4, files: 6 }
+const LEAST: Pages = { calls: 2, helpers: 2, files: 2 }
+const LISTS = ['calls', 'files', 'helpers'] as const
+// In points, as the desktop app lays them out: a row of the pane, and the space between two things in it.
+const ROW = 20
+const SPACE = 6
 const KEPT = 100 // subagents that have ended
 const LANDED_MS = EASE_MS + 60
 const NEARLY_FULL = 90
@@ -27,36 +31,64 @@ const files = atom({ plugin: 'oyama-dashboard', key: 'files' } as const, [], { s
 const history = atom({ plugin: 'oyama-dashboard', key: 'history' } as const, [], { shape: 'history-2' })
 const NO_CALLS: Activity = { counts: {}, recent: [] }
 const activity = atom({ plugin: 'oyama-dashboard', key: 'activity' } as const, NO_CALLS, { shape: 'activity-2' })
-const ALL_CLOSED: Open = { calls: false, helpers: false, files: false }
-const open = atom({ plugin: 'oyama-dashboard', key: 'open' } as const, ALL_CLOSED, { shape: 'open-1' })
+const FIRST: Pages = { calls: 0, helpers: 0, files: 0 }
+const pages = atom({ plugin: 'oyama-dashboard', key: 'pages' } as const, FIRST, { shape: 'pages-1' })
+// Which of the two is shown where there's room for one. Until someone picks, the one with news.
+const side = atom({ plugin: 'oyama-dashboard', key: 'side' } as const, null, { shape: 'side-1' })
 
 /* What each picture on each surface shows. A change that comes while a picture is still moving waits
    for it to land, so nothing is ever cut off halfway; the timer then draws the newest. */
-const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; isLong: boolean }>()
+const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; from: number }>()
 
 /* The desktop app puts a new image in place of the old one whenever a picture changes, and
    an image has no height until it has loaded. So the height goes with it: without one the
-   pane collapses for a moment and loses the reader's place. A picture with a list opened in
-   it doesn't ease either, since a long one would be repainted all the while it's scrolled. */
-async function present($: EngineInterface, picture: string, scene: Scene, isLong: boolean) {
+   pane collapses for a moment and loses the reader's place. `from` is where the picture's list
+   starts: a page turns in one step, with no easing to wait for. */
+async function present($: EngineInterface, picture: string, scene: Scene, from: number) {
   const now = await $.clock.now()
   const last = showing.get(picture)
   // While the pane itself is being resized, the picture keeps up with it instead of easing.
   const before = last?.scene.width === scene.width ? last : undefined
-  const isStill = isLong || before?.isLong === true
+  const isStill = from > 0 || (before !== undefined && before.from !== from)
 
   if (before !== undefined && now < before.landsAt && !isStill) {
     return framed(before.drawing, before.scene)
   }
 
   const drawing = draw(scene, PAINT, isStill ? undefined : before?.scene)
-  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, isLong })
+  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, from })
 
   if (drawing.isMoving) {
     $.clock.after(LANDED_MS, () => $.ui.invalidate('ui.render'))
   }
 
   return framed(drawing, scene)
+}
+
+// Where a page starts. One past the end of a list that got shorter goes back to its last page.
+const startOf = (from: number, size: number, count: number) => (from < count ? from : Math.max(0, Math.ceil(count / size) - 1) * size)
+
+/* As many rows as fill `left`, the height still free with the least in every list. Each group
+   takes a row in turn, and lists that share a place are one group. */
+function fit(left: number, groups: readonly (readonly (keyof Pages)[])[], counts: Pages): Pages {
+  const sizes = { ...LEAST }
+
+  for (let hasGrown = true; hasGrown; ) {
+    hasGrown = false
+
+    for (const group of groups) {
+      const growing = group.filter(list => sizes[list] < Math.min(MOST[list], counts[list]))
+      const needed = Math.max(0, ...growing.map(list => PITCH[list]))
+
+      if (growing.length > 0 && left >= needed) {
+        growing.forEach(list => (sizes[list] += 1))
+        left -= needed
+        hasGrown = true
+      }
+    }
+  }
+
+  return sizes
 }
 
 const framed = ({ source, height }: Drawing, { width, alt }: Scene) => ({ source, alt, width, height })
@@ -220,6 +252,11 @@ export const register: Register = on => {
         counts: { ...counts, [call.tool]: (counts[call.tool] ?? 0) + 1 },
         recent: [...recent, call].slice(-200),
       }))
+
+      // An earlier page keeps the calls it shows while new ones come in ahead of them.
+      if ((await read($, pages)).calls > 0) {
+        await update($, pages, was => (was.calls > 0 ? { ...was, calls: was.calls + 1 } : was))
+      }
     }
 
     return ran
@@ -285,48 +322,144 @@ export const register: Register = on => {
     const met = await read($, helpers)
     const changed = await read($, files)
     const calls = await read($, activity)
-    const isOpen = await read($, open)
+    const turned = await read($, pages)
+    const picked = await read($, side)
     const running = met.filter(helper => !isPast(helper))
     const past = met.filter(isPast)
     const counts = { running: running.length, past: past.length }
+    const all: Pages = { calls: calls.recent.length, helpers: met.length, files: changed.length }
 
-    const size = (list: keyof Open) => (isOpen[list] ? MOST : SHOWN)[list]
-    const awake = running.slice(0, MOST.helpers)
-    const asleep = past.slice(0, Math.min(size('helpers'), MOST.helpers - awake.length))
-    const shown = changed.slice(0, size('files'))
+    const lists = (sizes: Pages) => {
+      const from: Pages = {
+        calls: startOf(turned.calls, sizes.calls, all.calls),
+        helpers: startOf(turned.helpers, sizes.helpers, all.helpers),
+        files: startOf(turned.files, sizes.files, all.files),
+      }
 
-    const more = (list: keyof Open, count: number) =>
-      count > SHOWN[list] && (
-        <Box flexDirection="row">
-          <Button key={`${list}-more`} plain onPress={() => update($, open, was => ({ ...was, [list]: !was[list] }))}>
-            {isOpen[list] ? 'Show fewer' : `Show ${Math.min(MOST[list], count) - SHOWN[list]} more`}
-          </Button>
-        </Box>
+      return {
+        sizes,
+        from,
+        latest: [...calls.recent].reverse().slice(from.calls, from.calls + sizes.calls),
+        agents: [...running, ...past].slice(from.helpers, from.helpers + sizes.helpers),
+        shown: changed.slice(from.files, from.files + sizes.files),
+      }
+    }
+
+    const turn = (list: keyof Pages, to: number) => () => update($, pages, was => ({ ...was, [list]: Math.max(0, to) }))
+
+    // A row of buttons under a list, where the list can't hold them. It stays when a list is at
+    // either end, so that what's under it never moves.
+    const pager = (list: keyof Pages, { sizes, from }: ReturnType<typeof lists>) => {
+      const [start, size, count] = [from[list], sizes[list], all[list]]
+
+      return (
+        count > size && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+            {start > 0 ? (
+              <Button key={`${list}-newer`} plain onPress={turn(list, start - size)}>
+                Newer
+              </Button>
+            ) : (
+              <Text dimColor>Newer</Text>
+            )}
+            <Text dimColor>
+              {start + 1}–{Math.min(count, start + size)} of {count}
+            </Text>
+            {start + size < count ? (
+              <Button key={`${list}-older`} plain onPress={turn(list, start + size)}>
+                Older
+              </Button>
+            ) : (
+              <Text dimColor>Older</Text>
+            )}
+          </Box>
+        )
       )
+    }
 
     if (e.surface === 'desktop' || e.surface === 'mobile') {
       const { Svg } = $.ui.resolve(e)
       // A column is the width of a "0". The surface scales a card down if this comes out too wide.
-      const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.2)))
+      const width = Math.round(Math.min(560, Math.max(280, e.props.bodyColumns * 8.6)))
       const figures = [
         ...(seen === null || seen.percent === undefined ? [] : [contextCard(seen, turns.map(count => (count / seen.window) * 100), width)]),
         ...(seen === null ? [] : [tilesCard(seen, now, width)]),
         ...(seen === null || seen.limits.length === 0 ? [] : [limitsCard(seen, now, width)]),
-        activityCard(calls, size('calls'), width),
       ]
-      // A picture for each list that opens, so that its button is right under it.
-      const top = await present($, `${e.surface}-figures`, stack(figures, width), isOpen.calls)
-      const middle = await present($, `${e.surface}-helpers`, stack([helpersCard(awake, asleep, counts, width)], width), isOpen.helpers)
-      const bottom = await present($, `${e.surface}-files`, stack([filesCard(shown, changed.length, width)], width), isOpen.files)
+      // The desktop app lays buttons over a picture. A phone would write their labels across it.
+      const isDrawn = e.surface === 'desktop'
+      // A picture for each list, so that its buttons go with it.
+      const scenes = ({ sizes, from, agents, shown }: ReturnType<typeof lists>, isAlone = false) => [
+        stack([...figures, activityCard(calls, { from: from.calls, size: sizes.calls, isDrawn }, width)], width),
+        stack([helpersCard(agents, counts, { from: from.helpers, size: sizes.helpers, isDrawn }, width, isAlone ? `Files changed ${all.files}` : undefined)], width),
+        stack([filesCard(shown, changed.length, { from: from.files, size: sizes.files, isDrawn }, width, isAlone ? `Subagents ${all.helpers}` : undefined)], width),
+      ] as const
+      const [first, second, third] = scenes(lists(LEAST)).map(({ height }) => height) as [number, number, number]
+      // A phone scrolls the whole screen, so only the desktop's pane has a height to keep to.
+      const room = (isDrawn ? e.props.scroll.bodyRows * ROW : Infinity) - first - SPACE
+      const both = room - second - SPACE - third
+      const isAlone = both < 0
+      const alone = room - Math.max(second, third)
+      const page = lists(isAlone ? fit(alone, [['calls'], ['files', 'helpers']], all) : fit(both, [['calls'], ['files'], ['helpers']], all))
+      const only = isAlone ? (picked ?? (running.length > 0 ? 'helpers' : 'files')) : undefined
+      const [figure, agent, file] = scenes(page, isAlone)
+      const top = await present($, `${e.surface}-figures`, figure, page.from.calls)
+      const middle = only !== 'files' && (await present($, `${e.surface}-helpers`, agent, page.from.helpers))
+      const bottom = only !== 'helpers' && (await present($, `${e.surface}-files`, file, page.from.files))
+
+      if (!isDrawn) {
+        return (
+          <Box flexDirection="column" gap={0.5}>
+            <Svg {...top} />
+            {pager('calls', page)}
+            {middle && <Svg {...middle} />}
+            {pager('helpers', page)}
+            {bottom && <Svg {...bottom} />}
+            {pager('files', page)}
+          </Box>
+        )
+      }
+
+      // Nothing to see, but as wide as it says to the point, which a Box in cells isn't.
+      const clear = (long: number, high = SPOT) => (
+        <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" width="${long}" height="${high}"/>`} alt="" width={long} height={high} />
+      )
+      // The spots of a picture are all on one line.
+      const pressable = (list: keyof Pages, picture: typeof top, spots: readonly Spot[]) => (
+        <Box alignSelf="flex-start">
+          <Svg {...picture} />
+          {spots.length > 0 && (
+            <Box position="absolute" left={0} top={0} flexDirection="column">
+              {clear(1, spots[0]?.y ?? 0)}
+              <Box flexDirection="row">
+                {spots.flatMap(({ key, label, x, width: long }, index) => {
+                  const before = spots[index - 1]
+                  const gap = x - (before === undefined ? 0 : before.x + before.width)
+                  const step = key === 'newer' ? -page.sizes[list] : page.sizes[list]
+
+                  return [
+                    clear(gap),
+                    <Button
+                      key={key === 'side' ? 'side' : `${list}-${key}`}
+                      plain
+                      label={label}
+                      onPress={key === 'side' ? () => update($, side, () => (list === 'files' ? 'helpers' : 'files')) : turn(list, page.from[list] + step)}
+                    >
+                      {clear(long)}
+                    </Button>,
+                  ]
+                })}
+              </Box>
+            </Box>
+          )}
+        </Box>
+      )
 
       return (
-        <Box flexDirection="column" gap={0.5}>
-          <Svg {...top} />
-          {more('calls', calls.recent.length)}
-          <Svg {...middle} />
-          {more('helpers', past.length)}
-          <Svg {...bottom} />
-          {more('files', changed.length)}
+        <Box flexDirection="column" gap={0.6}>
+          {pressable('calls', top, figure.spots)}
+          {middle && pressable('helpers', middle, agent.spots)}
+          {bottom && pressable('files', bottom, file.spots)}
         </Box>
       )
     }
@@ -366,6 +499,10 @@ export const register: Register = on => {
         </Text>
       </Text>
     )
+
+    const page = lists(MOST)
+    const awake = page.agents.filter(helper => !isPast(helper))
+    const asleep = page.agents.filter(isPast)
 
     return (
       <Box flexDirection="column" gap={1} paddingX={1}>
@@ -409,17 +546,14 @@ export const register: Register = on => {
                 <Text color={HUES[hueOf(tool)]}>●</Text> {tool} <Text dimColor>{count}</Text>
               </Text>
             ))}
-          {calls.recent.length > 0 && <Text weight="semibold">Latest</Text>}
-          {calls.recent
-            .slice(-size('calls'))
-            .reverse()
-            .map(call => (
-              <Text wrap="truncate-end">
-                <Text dimColor>{clock(call.at)}</Text> {call.isError && <Text color="error">Failed </Text>}
-                {call.tool} <Text dimColor>{call.note}</Text>
-              </Text>
-            ))}
-          {more('calls', calls.recent.length)}
+          {page.latest.length > 0 && <Text weight="semibold">{page.from.calls > 0 ? 'Earlier' : 'Latest'}</Text>}
+          {page.latest.map(call => (
+            <Text wrap="truncate-end">
+              <Text dimColor>{clock(call.at)}</Text> {call.isError && <Text color="error">Failed </Text>}
+              {call.tool} <Text dimColor>{call.note}</Text>
+            </Text>
+          ))}
+          {pager('calls', page)}
         </Box>
         <Box flexDirection="column">
           {heading('Subagents', HUES.pink, running.length)}
@@ -427,17 +561,17 @@ export const register: Register = on => {
           {awake.map(agentLine)}
           {asleep.length > 0 && <Text weight="semibold">Earlier</Text>}
           {asleep.map(agentLine)}
-          {more('helpers', past.length)}
+          {pager('helpers', page)}
         </Box>
         <Box flexDirection="column">
           {heading('Files changed', HUES.sky, changed.length)}
           {changed.length === 0 && <Text dimColor>No files changed yet</Text>}
-          {shown.map(file => (
+          {page.shown.map(file => (
             <Text wrap="truncate-end">
               {splitPath(file.path).name} <Text color="success">+{file.added}</Text> <Text color="error">−{file.removed}</Text>
             </Text>
           ))}
-          {more('files', changed.length)}
+          {pager('files', page)}
         </Box>
       </Box>
     )

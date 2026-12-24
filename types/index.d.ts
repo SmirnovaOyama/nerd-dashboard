@@ -34,8 +34,8 @@ export type Call = { tool: string; isError: boolean; at: number; note: string }
 // Every call counted, and the latest ones in order.
 export type Activity = { counts: Record<string, number>; recent: Call[] }
 
-// The lists that are shown in full.
-export type Open = { calls: boolean; helpers: boolean; files: boolean }
+// A number for each list: how many newer rows its page leaves out, or how many it holds.
+export type Pages = { calls: number; helpers: number; files: number }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -45,7 +45,8 @@ declare module 'claude-code' {
       helpers: Shaped<Helper[]>
       files: Shaped<ChangedFile[]>
       activity: Shaped<Activity>
-      open: Shaped<Open>
+      pages: Shaped<Pages>
+      side: Shaped<'helpers' | 'files' | null>
     }
   }
 }

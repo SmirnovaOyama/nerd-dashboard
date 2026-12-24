@@ -13,7 +13,7 @@ A colourful dashboard for your [Claude Code](https://claude.com/claude-code) ses
 - **Subagents:** which ones are running and since when, then the earlier ones: whether each finished, failed or was stopped, and after how long
 - **Files changed:** the lines added and removed in each file, newest first, with an icon for its type, including edits made by shell commands
 
-The latest calls, earlier subagents and changed files each have a **Show more** button when there are more to see.
+The latest calls, subagents and changed files each turn pages when there are more to see: with the arrows on the card in the desktop app, and with **Newer** and **Older** elsewhere. In the desktop app, a page holds fewer rows when the pane is short, so that the dashboard fits. If it still doesn't, the subagents and changed files share one place, with a button to switch.
 
 Sizes ease and digits roll when a number changes. It follows light and dark mode, and if you've turned on reduced motion, nothing moves.
 
