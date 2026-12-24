@@ -107,6 +107,7 @@ const ja: Text = {
     'System prompt': 'システムプロンプト',
     'System tools': 'システムツール',
     'MCP tools': 'MCPツール',
+    Memory: 'メモリ',
     'Memory files': 'メモリファイル',
     Skills: 'スキル',
     'Custom agents': 'カスタムエージェント',
