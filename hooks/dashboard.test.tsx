@@ -84,6 +84,8 @@ function engine(on: On, reading: () => object = () => READING, agents: () => nev
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('session.usage', () => ({ value: reading() as never }))
   on('agent.list', () => ({ value: agents() }))
+  on('agent.spawn', (_, e) => (e.prompt === 'refused' ? { deny: 'no' } : { model: 'haiku', agentId: e.prompt }))
+  on('classic.Stop', () => ({}))
   on('tool.call', { tool: 'Bash' }, (_, e) => (e.command === 'false' ? { result: 'Error: Exit code 1', isError: true } : { result: { ...(e.command in SHELL && { bashEditDiff: SHELL[e.command] }) } }) as never)
   on('tool.call', { tool: 'Edit' }, (_, e) =>
     e.file_path.endsWith('refused.ts')
@@ -314,6 +316,58 @@ test('a subagent that ends moves to the earlier ones, and wakes on a new turn', 
   await turn.start({ agentId: 'one', text: '', turnId: 'again' })
   await clock.advance(2000)
   expect((await said($, 'desktop')).alts).toContain('Subagents: 1 running, 2 earlier. Task one, Explore, since 12:05')
+})
+
+test('the agents of a workflow are listed, though the engine never lists them', async ($, on) => {
+  const clock = engine(on, undefined, () => [agent('own', 'running')])
+  await $.session.start(START)
+  const raise = $ as unknown as Record<'agent' | 'turn' | 'classic', Record<'spawn' | 'complete' | 'Stop', (input: object) => Promise<unknown>>>
+  // The engine beneath takes the prompt for the id.
+  const spawn = (id: string, more: object = { workflow: { runId: 'wf_1', agentIndex: 1 } }) =>
+    raise.agent.spawn({ tool_use_id: 'w', prompt: id, description: `Draw ${id}`, subagentType: 'designer', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'opus', background: true, fork: false, ...more })
+  const end = (input: object) => raise.turn.complete({ turnId: 'any', answer: '', durationMs: 1, isAborted: false, reason: 'answer', ...input })
+  const stop = (...types: string[]) =>
+    raise.classic.Stop({ hook_event_name: 'Stop', session_id: 's', transcript_path: '/t', cwd: '/', stop_hook_active: false, background_tasks: types.map(type => ({ id: type, type, status: 'running', description: '' })) })
+  const alts = async () => {
+    await clock.advance(2000)
+    return (await said($, 'desktop')).alts
+  }
+
+  await spawn('a')
+  await spawn('b')
+  await spawn('refused')
+  // One the Agent tool starts is on the engine's list already.
+  await spawn('own', {})
+  expect(await alts()).toContain('Subagents: 3 running, 0 earlier. Task own, Explore, since 12:00. Draw a, designer, since 12:00. Draw b, designer, since 12:00')
+
+  // Another turn that ends finds neither on the engine's list, and they still run.
+  await end({})
+  expect(await alts()).toContain('Subagents: 3 running, 0 earlier')
+
+  await clock.advance(240_000)
+  await end({ agentId: 'a' })
+  expect(await alts()).toContain('Subagents: 2 running, 1 earlier. Task own, Explore, since 12:00. Draw b, designer, since 12:00. Draw a, designer, finished 12:04 after 4 min')
+
+  // One that is stopped says so. Should one ever end without a word, it's over once no workflow runs.
+  await stop('shell', 'workflow')
+  expect(await alts()).toContain('Subagents: 2 running, 1 earlier')
+  await stop('shell')
+  expect(await alts()).toContain('Subagents: 1 running, 2 earlier. Task own, Explore, since 12:00. Draw b, designer, stopped 12:04 after 4 min. Draw a, designer, finished 12:04')
+})
+
+test('a hundred agents that start or end at once are all counted', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start(START)
+  const raise = $ as unknown as Record<'agent' | 'turn', Record<'spawn' | 'complete', (input: object) => Promise<unknown>>>
+  const ids = Array.from({ length: 128 }, (_, nth) => `id${nth}`)
+
+  await Promise.all(ids.map((prompt, nth) => raise.agent.spawn({ tool_use_id: 'w', prompt, description: prompt, subagentType: 'designer', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'opus', background: true, fork: false, workflow: { runId: 'wf_1', agentIndex: nth + 1 } })))
+  await clock.advance(2000)
+  expect((await said($, 'desktop')).alts).toContain('Subagents: 128 running, 0 earlier')
+
+  await Promise.all(ids.map(agentId => raise.turn.complete({ agentId, turnId: agentId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' })))
+  await clock.advance(2000)
+  expect((await said($, 'desktop')).alts).toContain('Subagents: none running, 128 earlier')
 })
 
 test('each list turns on its own, and an earlier page of calls stays put when a new one comes', async ($, on) => {

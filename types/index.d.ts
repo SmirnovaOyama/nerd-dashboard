@@ -16,6 +16,7 @@ export type Usage = {
 }
 
 // A subagent, kept after it ends. `nth` is its place in the order they came, which picks its colour while it runs.
+// `isInWorkflow` marks one that a workflow's script started, which the engine never lists.
 export type Helper = {
   id: string
   nth: number
@@ -24,6 +25,7 @@ export type Helper = {
   startedAt: number
   endedAt?: number
   ending?: 'finished' | 'stopped' | 'failed'
+  isInWorkflow?: true
 }
 
 export type ChangedFile = { path: string; added: number; removed: number; isNew: boolean; isGone?: boolean }

@@ -24,7 +24,7 @@ const LISTS = ['calls', 'files', 'helpers'] as const
 // In points, as the desktop app lays them out: a row of the pane, and the space between two things in it.
 const ROW = 20
 const SPACE = 6
-const KEPT = 100 // subagents that have ended
+const KEPT = 500 // subagents that have ended; one workflow can start more than a hundred
 const LANDED_MS = EASE_MS + 60
 const NEARLY_FULL = 90
 
@@ -126,14 +126,25 @@ async function measure($: EngineInterface) {
 const ENDINGS: Partial<Record<AgentStatus, Helper['ending']>> = { completed: 'finished', idle: 'finished', failed: 'failed', killed: 'stopped' }
 const REASONS: Record<TurnCompleteReason, Helper['ending']> = { answer: 'finished', aborted: 'stopped', refusal: 'failed', error: 'failed' }
 
+/* A workflow can start or end a hundred agents in the same moment. Writing the list all at once, they
+   would overtake one another until the engine gives up and drops some. So they write it in turn. */
+let written: Promise<unknown> = Promise.resolve()
+
+function changeHelpers($: EngineInterface, change: (list: Helper[]) => Helper[]) {
+  const mine = written.then(() => update($, helpers, change))
+  written = mine.catch(() => undefined)
+
+  return mine
+}
+
 /* `turn` is a subagent's turn that has just begun, or ended for a reason. The engine may
    still list an agent as running once its turn is over, so only a new turn wakes one that
-   has ended. */
+   has ended. One that is no longer listed has ended, but for a workflow's, which never was. */
 async function followHelpers($: EngineInterface, turn?: { id: string; reason?: TurnCompleteReason }) {
   const now = await $.clock.now()
   const agents = await $.agent.list()
 
-  await update($, helpers, list => {
+  await changeHelpers($, list => {
     const known = new Set(list.map(helper => helper.id))
     let nth = Math.max(-1, ...list.map(helper => helper.nth))
     const met = agents
@@ -150,7 +161,7 @@ async function followHelpers($: EngineInterface, turn?: { id: string; reason?: T
       }
 
       const status = agents.find(agent => agent.id === helper.id)?.status
-      const ending = status === undefined ? 'finished' : ENDINGS[status]
+      const ending = status !== undefined ? ENDINGS[status] : helper.isInWorkflow ? undefined : 'finished'
 
       return helper.endedAt !== undefined || ending === undefined ? helper : { ...helper, endedAt: now, ending }
     })
@@ -158,6 +169,28 @@ async function followHelpers($: EngineInterface, turn?: { id: string; reason?: T
 
     return [...all.filter(helper => !isPast(helper)), ...past.slice(0, KEPT)]
   })
+}
+
+// An agent that a workflow's script has just started.
+async function meetWorkflowAgent($: EngineInterface, { id, description, type }: Pick<Helper, 'id' | 'description' | 'type'>) {
+  const startedAt = await $.clock.now()
+
+  await changeHelpers($, list => {
+    const met: Helper = { id, nth: Math.max(-1, ...list.map(({ nth }) => nth)) + 1, description, type, startedAt, isInWorkflow: true }
+
+    return list.some(helper => helper.id === id) ? list : [...list, met]
+  })
+}
+
+// Once no workflow runs, an agent of one that never said it ended was cut off with it.
+async function endWorkflowAgents($: EngineInterface) {
+  const now = await $.clock.now()
+
+  await changeHelpers($, list =>
+    list.some(helper => helper.isInWorkflow && !isPast(helper))
+      ? list.map(helper => (helper.isInWorkflow && !isPast(helper) ? { ...helper, endedAt: now, ending: 'stopped' as const } : helper))
+      : list,
+  )
 }
 
 const isPast = (helper: Helper): helper is Helper & { endedAt: number } => helper.endedAt !== undefined
@@ -239,6 +272,26 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    const started = await next(e)
+
+    if (e.workflow !== undefined && started.agentId !== undefined) {
+      await meetWorkflowAgent($, { id: started.agentId, description: e.description, type: e.subagentType })
+    }
+
+    return started
+  })
+
+  on('classic.Stop', async ($, e, next) => {
+    const stopped = await next(e)
+
+    if (e.background_tasks !== undefined && !e.background_tasks.some(({ type }) => type === 'workflow')) {
+      await endWorkflowAgents($)
+    }
+
+    return stopped
   })
 
   on('turn.start', async ($, e, next) => {
