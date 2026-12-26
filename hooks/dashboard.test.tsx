@@ -50,6 +50,9 @@ const READING = {
   cost: { usd: 1.236 },
 }
 
+// Long enough for a change to land, and not for the one after it.
+const LANDING = 500
+
 const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
 
 const agent = (id: string, status: 'running' | 'completed' | 'killed') =>
@@ -384,6 +387,41 @@ test('a change eases from where it was, and then rests', async ($, on) => {
   expect(still).toContain('late.ts')
   expect(still).not.toContain('@keyframes')
   expect(still).toContain('>48%<')
+  await ui.unmount()
+})
+
+test('on an earlier page the figures still ease, and only turning it is one step', async ($, on) => {
+  let reading: object = READING
+  const clock = engine(on, () => reading)
+  await $.session.start(START)
+
+  for (let nth = 0; nth < 23; nth++) {
+    await write($, `/a/${nth}.ts`)
+  }
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const source = async () => String((await ui.find({ type: 'Svg' }))?.props?.source)
+  await clock.advance(2000)
+  await source()
+  await ui.press({ key: 'calls-older' })
+  expect(await source()).not.toContain('@keyframes')
+
+  // 43% to 48%, with the list on its second page.
+  reading = { ...READING, context: { tokens: 96_000, window: 200_000, percent: 48 }, cost: { usd: 1.31 } }
+  await $.command.run({ command: 'oyama', args: '' } as never)
+  const moving = await source()
+  expect(moving).toContain('4<tspan fill-opacity="0">8</tspan>%')
+
+  // A new call moves where the page starts, which is no turn: it waits, and then its count rolls too.
+  await clock.advance(200)
+  await write($, '/a/late.ts')
+  expect(await source()).toBe(moving)
+  await clock.advance(LANDING)
+  expect(await source()).toContain('2<tspan fill-opacity="0">4</tspan>')
+
+  // A press doesn't wait for what is still moving.
+  await ui.press({ key: 'calls-older' })
+  expect(await source()).not.toContain('@keyframes')
   await ui.unmount()
 })
 

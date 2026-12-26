@@ -43,25 +43,28 @@ const lang = atom({ plugin: 'oyama-dashboard', key: 'lang' } as const, 'en', { s
 
 /* What each picture on each surface shows. A change that comes while a picture is still moving waits
    for it to land, so nothing is ever cut off halfway; the timer then draws the newest. */
-const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; from: number }>()
+const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; pressed: number }>()
+// How often someone has turned each list's page.
+const pressed: Pages = { calls: 0, helpers: 0, files: 0 }
 
 /* The desktop app puts a new image in place of the old one whenever a picture changes, and
    an image has no height until it has loaded. So the height goes with it: without one the
-   pane collapses for a moment and loses the reader's place. `from` is where the picture's list
-   starts: a page turns in one step, with no easing to wait for. */
-async function present($: EngineInterface, picture: string, scene: Scene, from: number) {
+   pane collapses for a moment and loses the reader's place. A page turns in one step, with no
+   easing to wait for. Only the press that turned it does that: on an earlier page, what
+   changes later eases as it does on the first. */
+async function present($: EngineInterface, picture: string, scene: Scene, list: keyof Pages) {
   const now = await $.clock.now()
   const last = showing.get(picture)
   // While the pane itself is being resized, the picture keeps up with it instead of easing.
   const before = last?.scene.width === scene.width ? last : undefined
-  const isStill = from > 0 || (before !== undefined && (before.from !== from || before.scene.lang !== scene.lang))
+  const isStill = before !== undefined && (before.pressed !== pressed[list] || before.scene.lang !== scene.lang)
 
   if (before !== undefined && now < before.landsAt && !isStill) {
     return framed(before.drawing, before.scene)
   }
 
   const drawing = draw(scene, PAINT, isStill ? undefined : before?.scene)
-  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, from })
+  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, pressed: pressed[list] })
 
   if (drawing.isMoving) {
     $.clock.after(LANDED_MS, () => $.ui.invalidate('ui.render'))
@@ -366,7 +369,11 @@ export const register: Register = on => {
       }
     }
 
-    const turn = (list: keyof Pages, to: number) => () => update($, pages, was => ({ ...was, [list]: Math.max(0, to) }))
+    const turn = (list: keyof Pages, to: number) => () => {
+      pressed[list] += 1
+
+      return update($, pages, was => ({ ...was, [list]: Math.max(0, to) }))
+    }
 
     // A row of buttons under a list, where the list can't hold them. It stays when a list is at
     // either end, so that what's under it never moves.
@@ -424,9 +431,9 @@ export const register: Register = on => {
       const page = lists(isAlone ? fit(alone, [['calls'], ['files', 'helpers']], all) : fit(both, [['calls'], ['files'], ['helpers']], all))
       const only = isAlone ? (picked ?? (running.length > 0 ? 'helpers' : 'files')) : undefined
       const [figure, agent, file] = scenes(page, isAlone)
-      const top = await present($, `${e.surface}-figures`, figure, page.from.calls)
-      const middle = only !== 'files' && (await present($, `${e.surface}-helpers`, agent, page.from.helpers))
-      const bottom = only !== 'helpers' && (await present($, `${e.surface}-files`, file, page.from.files))
+      const top = await present($, `${e.surface}-figures`, figure, 'calls')
+      const middle = only !== 'files' && (await present($, `${e.surface}-helpers`, agent, 'helpers'))
+      const bottom = only !== 'helpers' && (await present($, `${e.surface}-files`, file, 'files'))
 
       if (!isDrawn) {
         return (
