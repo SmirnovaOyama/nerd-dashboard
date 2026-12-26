@@ -24,7 +24,7 @@ const LISTS = ['calls', 'files', 'helpers'] as const
 // In points, as the desktop app lays them out: a row of the pane, and the space between two things in it.
 const ROW = 20
 const SPACE = 6
-const KEPT = 100 // subagents that have ended
+const KEPT = 500 // subagents that have ended; one workflow can start more than a hundred
 const LANDED_MS = EASE_MS + 60
 const NEARLY_FULL = 90
 
@@ -43,25 +43,28 @@ const lang = atom({ plugin: 'oyama-dashboard', key: 'lang' } as const, 'en', { s
 
 /* What each picture on each surface shows. A change that comes while a picture is still moving waits
    for it to land, so nothing is ever cut off halfway; the timer then draws the newest. */
-const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; from: number }>()
+const showing = new Map<string, { scene: Scene; drawing: Drawing; landsAt: number; pressed: number }>()
+// How often someone has turned each list's page.
+const pressed: Pages = { calls: 0, helpers: 0, files: 0 }
 
 /* The desktop app puts a new image in place of the old one whenever a picture changes, and
    an image has no height until it has loaded. So the height goes with it: without one the
-   pane collapses for a moment and loses the reader's place. `from` is where the picture's list
-   starts: a page turns in one step, with no easing to wait for. */
-async function present($: EngineInterface, picture: string, scene: Scene, from: number) {
+   pane collapses for a moment and loses the reader's place. A page turns in one step, with no
+   easing to wait for. Only the press that turned it does that: on an earlier page, what
+   changes later eases as it does on the first. */
+async function present($: EngineInterface, picture: string, scene: Scene, list: keyof Pages) {
   const now = await $.clock.now()
   const last = showing.get(picture)
   // While the pane itself is being resized, the picture keeps up with it instead of easing.
   const before = last?.scene.width === scene.width ? last : undefined
-  const isStill = from > 0 || (before !== undefined && (before.from !== from || before.scene.lang !== scene.lang))
+  const isStill = before !== undefined && (before.pressed !== pressed[list] || before.scene.lang !== scene.lang)
 
   if (before !== undefined && now < before.landsAt && !isStill) {
     return framed(before.drawing, before.scene)
   }
 
   const drawing = draw(scene, PAINT, isStill ? undefined : before?.scene)
-  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, from })
+  showing.set(picture, { scene, drawing, landsAt: drawing.isMoving ? now + LANDED_MS : now, pressed: pressed[list] })
 
   if (drawing.isMoving) {
     $.clock.after(LANDED_MS, () => $.ui.invalidate('ui.render'))
@@ -123,14 +126,25 @@ async function measure($: EngineInterface) {
 const ENDINGS: Partial<Record<AgentStatus, Helper['ending']>> = { completed: 'finished', idle: 'finished', failed: 'failed', killed: 'stopped' }
 const REASONS: Record<TurnCompleteReason, Helper['ending']> = { answer: 'finished', aborted: 'stopped', refusal: 'failed', error: 'failed' }
 
+/* A workflow can start or end a hundred agents in the same moment. Writing the list all at once, they
+   would overtake one another until the engine gives up and drops some. So they write it in turn. */
+let written: Promise<unknown> = Promise.resolve()
+
+function changeHelpers($: EngineInterface, change: (list: Helper[]) => Helper[]) {
+  const mine = written.then(() => update($, helpers, change))
+  written = mine.catch(() => undefined)
+
+  return mine
+}
+
 /* `turn` is a subagent's turn that has just begun, or ended for a reason. The engine may
    still list an agent as running once its turn is over, so only a new turn wakes one that
-   has ended. */
+   has ended. One that is no longer listed has ended, but for a workflow's, which never was. */
 async function followHelpers($: EngineInterface, turn?: { id: string; reason?: TurnCompleteReason }) {
   const now = await $.clock.now()
   const agents = await $.agent.list()
 
-  await update($, helpers, list => {
+  await changeHelpers($, list => {
     const known = new Set(list.map(helper => helper.id))
     let nth = Math.max(-1, ...list.map(helper => helper.nth))
     const met = agents
@@ -147,7 +161,7 @@ async function followHelpers($: EngineInterface, turn?: { id: string; reason?: T
       }
 
       const status = agents.find(agent => agent.id === helper.id)?.status
-      const ending = status === undefined ? 'finished' : ENDINGS[status]
+      const ending = status !== undefined ? ENDINGS[status] : helper.isInWorkflow ? undefined : 'finished'
 
       return helper.endedAt !== undefined || ending === undefined ? helper : { ...helper, endedAt: now, ending }
     })
@@ -155,6 +169,28 @@ async function followHelpers($: EngineInterface, turn?: { id: string; reason?: T
 
     return [...all.filter(helper => !isPast(helper)), ...past.slice(0, KEPT)]
   })
+}
+
+// An agent that a workflow's script has just started.
+async function meetWorkflowAgent($: EngineInterface, { id, description, type }: Pick<Helper, 'id' | 'description' | 'type'>) {
+  const startedAt = await $.clock.now()
+
+  await changeHelpers($, list => {
+    const met: Helper = { id, nth: Math.max(-1, ...list.map(({ nth }) => nth)) + 1, description, type, startedAt, isInWorkflow: true }
+
+    return list.some(helper => helper.id === id) ? list : [...list, met]
+  })
+}
+
+// Once no workflow runs, an agent of one that never said it ended was cut off with it.
+async function endWorkflowAgents($: EngineInterface) {
+  const now = await $.clock.now()
+
+  await changeHelpers($, list =>
+    list.some(helper => helper.isInWorkflow && !isPast(helper))
+      ? list.map(helper => (helper.isInWorkflow && !isPast(helper) ? { ...helper, endedAt: now, ending: 'stopped' as const } : helper))
+      : list,
+  )
 }
 
 const isPast = (helper: Helper): helper is Helper & { endedAt: number } => helper.endedAt !== undefined
@@ -236,6 +272,26 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    const started = await next(e)
+
+    if (e.workflow !== undefined && started.agentId !== undefined) {
+      await meetWorkflowAgent($, { id: started.agentId, description: e.description, type: e.subagentType })
+    }
+
+    return started
+  })
+
+  on('classic.Stop', async ($, e, next) => {
+    const stopped = await next(e)
+
+    if (e.background_tasks !== undefined && !e.background_tasks.some(({ type }) => type === 'workflow')) {
+      await endWorkflowAgents($)
+    }
+
+    return stopped
   })
 
   on('turn.start', async ($, e, next) => {
@@ -366,7 +422,11 @@ export const register: Register = on => {
       }
     }
 
-    const turn = (list: keyof Pages, to: number) => () => update($, pages, was => ({ ...was, [list]: Math.max(0, to) }))
+    const turn = (list: keyof Pages, to: number) => () => {
+      pressed[list] += 1
+
+      return update($, pages, was => ({ ...was, [list]: Math.max(0, to) }))
+    }
 
     // A row of buttons under a list, where the list can't hold them. It stays when a list is at
     // either end, so that what's under it never moves.
@@ -424,9 +484,9 @@ export const register: Register = on => {
       const page = lists(isAlone ? fit(alone, [['calls'], ['files', 'helpers']], all) : fit(both, [['calls'], ['files'], ['helpers']], all))
       const only = isAlone ? (picked ?? (running.length > 0 ? 'helpers' : 'files')) : undefined
       const [figure, agent, file] = scenes(page, isAlone)
-      const top = await present($, `${e.surface}-figures`, figure, page.from.calls)
-      const middle = only !== 'files' && (await present($, `${e.surface}-helpers`, agent, page.from.helpers))
-      const bottom = only !== 'helpers' && (await present($, `${e.surface}-files`, file, page.from.files))
+      const top = await present($, `${e.surface}-figures`, figure, 'calls')
+      const middle = only !== 'files' && (await present($, `${e.surface}-helpers`, agent, 'helpers'))
+      const bottom = only !== 'helpers' && (await present($, `${e.surface}-files`, file, 'files'))
 
       if (!isDrawn) {
         return (
